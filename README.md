@@ -325,7 +325,8 @@ normally and you see no error. You get `PGMQ::Errors::ConnectionError` only
 when the second run fails too, or right away with `auto_reconnect: false`.
 Statements that ran before the connection was lost (e.g. a `pg_notify`) can
 therefore run twice: keep the block safe to run twice, or disable
-`auto_reconnect`.
+`auto_reconnect`. When the second run fails too, the raised error keeps the
+first run's error in `#first_error` (see [Error Handling](#error-handling)).
 
 A PGMQ call (or `with_connection`) made inside the block on the same thread or
 fiber reuses the block's connection. It neither health-checks, resets nor
@@ -1298,8 +1299,11 @@ end
 `#first_error` is `nil` when the block ran once, and also when the first attempt failed in the connection health check
 before the block ran (nothing was sent). `#message` names the second run's error only, so code that matches on it
 behaves as before; `#detailed_message` (and so `#full_message` and uncaught-error output) appends
-`(first attempt: ...)`. A failed `client.transaction` keeps the `#first_error` and `#attempts` of its own checkout,
-whose block is the whole transaction.
+`(first attempt: ...)`. A failed `client.transaction` counts its own runs, whatever error ends the second one:
+`#attempts` is how many times the transaction ran from `BEGIN`, and `#first_error` is the deepest `PG::Error` that
+ended the first run (for a call that lost the connection, that call's error). Only pgmq's own
+`PGMQ::Errors::ConnectionError` carries these details: an error of your own raised on the second run of a plain
+`with_connection` block, or a subclass of `ConnectionError`, is raised unchanged.
 
 ## Development
 

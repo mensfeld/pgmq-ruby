@@ -8,8 +8,10 @@
   error carried only the re-run's error, in its message and `#cause`; the first run's error, the one that tells whether
   a statement may have reached the server, was gone. `#first_error` now keeps it (`nil` when the block ran once, or
   when the first attempt failed in the health check before the block ran) and `#attempts` is 2 after a re-run, else 1.
-  `client.transaction` carries both from its own checkout onto the `Transaction failed: ...` error. `#message` is
-  unchanged; `#detailed_message`, and so `#full_message`, appends `(first attempt: ...)`.
+  `client.transaction` counts its own runs onto the `Transaction failed: ...` error, whatever error ends the second run
+  (an application error included): `#attempts` is how many times it ran from `BEGIN`, `#first_error` the deepest
+  `PG::Error` that ended the first run. `#message` is unchanged; `#detailed_message`, and so `#full_message`, appends
+  `(first attempt: ...)`.
 - **[Fix]** A lost connection inside `PGMQ::Client#transaction` no longer commits part of the transaction (#234). Every
   PGMQ call in the block checks out the transaction's connection again through `PGMQ::Connection#with_connection`, and
   that nested checkout reset the connection and re-ran the call on the new session, outside the transaction. The re-run

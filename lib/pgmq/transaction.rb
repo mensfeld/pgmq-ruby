@@ -42,7 +42,14 @@ module PGMQ
     #     txn.delete("queue", msg_id)
     #   end
     def transaction
+      # Counted here, not copied from the raised error: a second run can end with any error (an application error, or
+      # another connection's ConnectionError with re-run details of its own)
+      runs = 0
+      first_error = nil
+
       @connection.with_connection do |conn|
+        runs += 1
+
         conn.transaction do
           txn = TransactionalClient.new(self, conn)
 
@@ -52,14 +59,36 @@ module PGMQ
             txn.finish!
           end
         end
+      rescue => e
+        first_error = innermost_pg_error(e) if runs == 1
+        raise
       end
     rescue PGMQ::Errors::TransactionError
       raise
     rescue PG::Error, StandardError => e
-      # Keep the transaction checkout's re-run details (the block's whole run is what ran twice)
-      reruns = e.is_a?(PGMQ::Errors::ConnectionError) ? { first_error: e.first_error, attempts: e.attempts } : {}
+      reruns = (runs > 1) ? { first_error: first_error, attempts: runs } : {}
       raise PGMQ::Errors::ConnectionError.new("Transaction failed: #{e.message}", **reruns)
     end
+
+    private
+
+    # The deepest PG::Error in an error's cause chain: for a call that lost the connection inside the block, its own
+    # error rather than the ROLLBACK's that replaced it
+    #
+    # @param error [Exception]
+    # @return [PG::Error, nil]
+    def innermost_pg_error(error)
+      found = nil
+      10.times do
+        break unless error
+
+        found = error if error.is_a?(PG::Error)
+        error = error.cause
+      end
+      found
+    end
+
+    public
 
     # Minimal wrapper that ensures all operations use the transaction connection
     #

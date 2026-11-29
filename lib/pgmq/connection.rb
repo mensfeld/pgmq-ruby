@@ -215,7 +215,8 @@ module PGMQ
           retry
         end
 
-        raise unless tries > 1 && e.is_a?(PGMQ::Errors::ConnectionError)
+        # Only pgmq's own ConnectionError takes the re-run details; a subclass keeps its class and identity
+        raise unless tries > 1 && e.instance_of?(PGMQ::Errors::ConnectionError)
 
         raise connection_error(e.message, first_error, tries), cause: e.cause
       end

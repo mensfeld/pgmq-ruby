@@ -23,7 +23,7 @@ module PGMQ
       attr_reader :first_error
 
       # @return [Integer] how many times {PGMQ::Connection#with_connection} checked out a connection: 2 after a re-run,
-      #   else 1
+      #   else 1. On a {PGMQ::Client#transaction} failure: how many times the transaction ran from BEGIN
       attr_reader :attempts
 
       # @param message [String, nil] error message
@@ -43,7 +43,9 @@ module PGMQ
       def detailed_message(highlight: false, **)
         return super unless first_error
 
-        "#{super} (first attempt: #{first_error.message.gsub(/\s+/, " ").strip})"
+        first = first_error.message.to_s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+        "#{super.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)} " \
+          "(first attempt: #{first.gsub(/\s+/, " ").strip})"
       end
     end
 

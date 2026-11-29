@@ -360,6 +360,56 @@ describe PGMQ::Transaction do
         assert_match(/\ATransaction failed: /, error.message)
         assert_equal 2, error.attempts
         assert_kind_of PG::Error, error.first_error
+        assert_match(/terminating connection|server closed the connection/, error.first_error.message,
+          "the first run's error is the delete's lost connection, not the ROLLBACK's")
+      end
+
+      it "keeps the nested call's lost error when the second run raises an application error" do
+        msg_id = @client.produce(@queue1, to_json_msg({ job: 1 })).to_i
+        runs = 0
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            runs += 1
+            raise ArgumentError, "order exists" if runs == 2
+
+            txn.produce(@queue2, to_json_msg({ job: 1 }))
+            terminate_backend(txn)
+            txn.delete(@queue1, msg_id)
+          end
+        end
+
+        assert_equal "Transaction failed: order exists", error.message
+        assert_equal 2, error.attempts
+        assert_match(/terminating connection|server closed the connection/, error.first_error.message)
+      end
+
+      it "keeps the first run's error when COMMIT loses the connection and the second run raises an application error" do
+        runs = 0
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            runs += 1
+            raise "order exists" if runs == 2
+
+            txn.produce(@queue2, to_json_msg({ job: 1 }))
+            terminate_backend(txn)
+          end
+        end
+
+        assert_equal "Transaction failed: order exists", error.message
+        assert_equal 2, error.attempts
+        assert_kind_of PG::Error, error.first_error
+      end
+
+      it "does not take re-run details from another connection's error raised in its only run" do
+        foreign = PGMQ::Errors::ConnectionError.new("foreign", first_error: PG::ConnectionBad.new("x"), attempts: 2)
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) { @client.transaction { raise foreign } }
+
+        assert_equal "Transaction failed: foreign", error.message
+        assert_equal 1, error.attempts
+        assert_nil error.first_error
       end
 
       it "keeps the first run's error and both attempts when COMMIT loses the connection on every run" do
@@ -376,6 +426,7 @@ describe PGMQ::Transaction do
         assert_equal 2, runs
         assert_equal 2, error.attempts
         assert_kind_of PG::Error, error.first_error
+        refute_same error.cause.cause, error.first_error, "the first run's COMMIT error, not the second's"
         assert_equal 0, stored(@queue2)
       end
 
