@@ -377,6 +377,20 @@ describe PGMQ::Transaction do
         callable_client&.connection&.close
       end
 
+      it "runs the whole block again from BEGIN with a callable pool when only the first run loses the connection" do
+        callable_client = PGMQ::Client.new(-> { PG.connect(TEST_DB_PARAMS) }, pool_size: 1)
+        msg_id = callable_client.produce(@queue1, to_json_msg({ job: 1 })).to_i
+        runs = []
+
+        move(callable_client, msg_id, runs, lose_on: [1])
+
+        assert_equal 0, stored(@queue1)
+        assert_equal 1, stored(@queue2)
+        assert_equal [1, 2], runs
+      ensure
+        callable_client&.connection&.close
+      end
+
       it "does not run a later call outside the transaction after the block rescued the lost connection" do
         assert_raises(PGMQ::Errors::ConnectionError) do
           @client.transaction do |txn|

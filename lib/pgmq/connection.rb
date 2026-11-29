@@ -136,10 +136,11 @@ module PGMQ
     # run already sent can run twice. A retry that succeeds returns normally.
     #
     # A call made inside the block on the same fiber (every PGMQ call inside {PGMQ::Client#transaction} is one) is a
-    # nested checkout: it gets the same connection, and it neither health-checks, resets nor re-runs. A lost connection
-    # there raises {PGMQ::Errors::ConnectionError} to the outermost block, which resets the connection and, with
-    # `auto_reconnect`, runs again as a whole. A nested call never runs again on a new session, where it would commit
-    # outside the transaction the outermost block opened.
+    # nested checkout: it gets the same connection, and it neither health-checks, resets nor re-runs, so it never runs
+    # again on a new session, where it would commit outside the transaction the outermost block opened. A lost
+    # connection there raises {PGMQ::Errors::ConnectionError} and is marked for the outermost checkout: that one resets
+    # the connection when its block ends, however it ends, and, with `auto_reconnect`, when the block raises, runs it
+    # again as a whole. A call on another `PGMQ::Connection` is not nested and marks nothing here.
     #
     # @yield [PG::Connection] database connection
     # @return [Object] result of the block
@@ -157,39 +158,41 @@ module PGMQ
           # Health check: verify connection is alive
           verify_connection!(conn) if @auto_reconnect
 
+          reset = false
           begin
-            Thread.current[@checkout_key] = true
+            Thread.current[@checkout_key] = :held
             yield conn
           rescue *LOST_CONNECTION_ERRORS
+            reset = true
             reset_lost_connection(conn) if @owns_connections
             raise
-          rescue PGMQ::Errors::ConnectionError => e
-            lost_in_nested_call = lost_connection_cause?(e)
-            reset_lost_connection(conn) if lost_in_nested_call && @owns_connections
-            raise
           ensure
+            # A nested call marks the loss it saw, however the block then ends: rescued, wrapped or converted
+            lost_in_nested_call = Thread.current[@checkout_key] == :lost
             Thread.current[@checkout_key] = nil
+            reset_lost_connection(conn) if lost_in_nested_call && !reset && @owns_connections
           end
         end
       rescue PG::Error => e
         attempts += 1
 
-        # If connection error and auto_reconnect enabled, try once more
-        retry if attempts <= retries && connection_lost_error?(e)
+        # If connection error (here or in a nested call) and auto_reconnect enabled, try once more
+        retry if attempts <= retries && (lost_in_nested_call || connection_lost_error?(e))
 
         raise PGMQ::Errors::ConnectionError, "Database connection error: #{e.message}"
-      rescue PGMQ::Errors::ConnectionError
+      rescue ConnectionPool::TimeoutError => e
+        raise PGMQ::Errors::ConnectionError, "Connection pool timeout: #{e.message}"
+      rescue ConnectionPool::PoolShuttingDownError => e
+        raise PGMQ::Errors::ConnectionError, "Connection pool is closed: #{e.message}"
+      rescue
         raise unless lost_in_nested_call
 
+        # A nested call lost the connection and the block raised: run it again as a whole
         lost_in_nested_call = false
         attempts += 1
         retry if attempts <= retries
 
         raise
-      rescue ConnectionPool::TimeoutError => e
-        raise PGMQ::Errors::ConnectionError, "Connection pool timeout: #{e.message}"
-      rescue ConnectionPool::PoolShuttingDownError => e
-        raise PGMQ::Errors::ConnectionError, "Connection pool is closed: #{e.message}"
       end
     end
 
@@ -287,7 +290,8 @@ module PGMQ
     # Runs a block on the connection the current fiber already holds through an outer {#with_connection}.
     #
     # It skips the health check, the reset and the re-run: the outer block owns the connection and any transaction on
-    # it. Resetting here would end that transaction, and a re-run on the reset connection would commit on its own.
+    # it. Resetting here would end that transaction, and a re-run on the reset connection would commit on its own. A
+    # lost connection is marked for the outermost checkout, which resets the connection however its block ends.
     #
     # @yield [PG::Connection] the outer checkout's connection
     # @return [Object] result of the block
@@ -295,16 +299,9 @@ module PGMQ
     def with_nested_connection
       @pool.with { |conn| yield conn }
     rescue PG::Error => e
-      raise PGMQ::Errors::ConnectionError, "Database connection error: #{e.message}"
-    end
+      Thread.current[@checkout_key] = :lost if connection_lost_error?(e)
 
-    # Whether a {PGMQ::Errors::ConnectionError} raised by a nested checkout was caused by a lost connection
-    #
-    # @param error [PGMQ::Errors::ConnectionError]
-    # @return [Boolean]
-    def lost_connection_cause?(error)
-      cause = error.cause
-      cause.is_a?(PG::Error) && connection_lost_error?(cause)
+      raise PGMQ::Errors::ConnectionError, "Database connection error: #{e.message}"
     end
 
     # Verifies a connection is alive and working.

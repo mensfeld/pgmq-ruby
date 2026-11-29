@@ -121,7 +121,8 @@ module PGMQ
     # from the pool, health-checked when +auto_reconnect+ is enabled, and returned to the pool when the block exits.
     # With +auto_reconnect+ (the default), a lost-connection error makes the whole block run once more, on whichever
     # connection the pool hands out next, also when the block already sent SQL: keep the block safe to run twice (see
-    # {PGMQ::Connection#with_connection}).
+    # {PGMQ::Connection#with_connection}). A PGMQ call made inside the block reuses its connection and never runs again
+    # on its own (a nested checkout, see {PGMQ::Connection#with_connection}).
     #
     # Exposed so callers can issue PostgreSQL statements PGMQ does not wrap without standing up a second pool: ad-hoc
     # +NOTIFY+, +LISTEN+, advisory locks, custom monitoring queries, or DDL that lives alongside your queue tables.

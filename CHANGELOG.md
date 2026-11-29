@@ -9,9 +9,12 @@
   and every later call committed on their own, the calls before the loss were rolled back, and `client.transaction`
   returned normally (the final `COMMIT` only warned `there is no transaction in progress`). A transaction that moved a
   message (`produce` on the target, `delete` on the source) lost it. A checkout nested inside another `with_connection`
-  of the same `PGMQ::Connection` on the same thread or fiber now neither health-checks, resets nor re-runs: its error
-  reaches the outermost block, which resets the connection and, with `auto_reconnect`, runs the whole block once more
-  (for a transaction: from `BEGIN`, on a fresh connection). It is the same for a callable pool.
+  of the same `PGMQ::Connection` on the same thread or fiber now neither health-checks, resets nor re-runs. It marks
+  a lost connection for the outermost checkout, which resets the connection when its block ends, also when the block
+  rescued the error or wrapped it (as `client.transaction` does inside an outer `with_connection`), and, with
+  `auto_reconnect`, runs the whole block once more when it raised (for a transaction: from `BEGIN`, on a fresh
+  connection). It is the same for a callable pool. A lost connection while `COMMIT` is in flight can still store the
+  transaction's messages twice, as before.
 
 ## 0.10.0 (2026-11-24)
 
