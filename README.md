@@ -1299,9 +1299,10 @@ end
 `#first_error` is `nil` when the block ran once, and also when the first attempt failed in the connection health check
 before the block ran (nothing was sent). `#message` names the second run's error only, so code that matches on it
 behaves as before; `#detailed_message` (and so `#full_message` and uncaught-error output) appends
-`(first attempt: ...)`. A failed `client.transaction` counts its own runs, whatever error ends the second one:
-`#attempts` is how many times the transaction ran from `BEGIN`, and `#first_error` is the deepest `PG::Error` that
-ended the first run (for a call that lost the connection, that call's error). Only pgmq's own
+`(first attempt: ...)`. A failed `client.transaction` carries the `#first_error` and `#attempts` of its own checkout,
+whatever error ends the second run (an application error included) and also when the second run never starts (the
+reconnect fails or the pool times out); a call inside the transaction that lost the connection is that first error.
+An error raised in a run that ran once, from another connection included, carries none. Only pgmq's own
 `PGMQ::Errors::ConnectionError` carries these details: an error of your own raised on the second run of a plain
 `with_connection` block, or a subclass of `ConnectionError`, is raised unchanged.
 

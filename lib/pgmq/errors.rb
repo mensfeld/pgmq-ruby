@@ -23,7 +23,7 @@ module PGMQ
       attr_reader :first_error
 
       # @return [Integer] how many times {PGMQ::Connection#with_connection} checked out a connection: 2 after a re-run,
-      #   else 1. On a {PGMQ::Client#transaction} failure: how many times the transaction ran from BEGIN
+      #   else 1. On a {PGMQ::Client#transaction} failure, those of the transaction's own checkout
       attr_reader :attempts
 
       # @param message [String, nil] error message

@@ -1063,19 +1063,20 @@ describe PGMQ::Connection do
 
     it "re-raises a ConnectionError subclass from the re-run unchanged" do
       custom = Class.new(PGMQ::Errors::ConnectionError)
+      raised = custom.new("custom")
       runs = 0
 
       error = assert_raises(custom) do
         connection.with_connection do
           runs += 1
-          raise custom, "custom" if runs == 2
+          raise raised if runs == 2
 
           connection.with_connection { raise PG::ConnectionBad, "server closed the connection unexpectedly" }
         end
       end
 
       assert_equal 2, runs
-      assert_equal "custom", error.message
+      assert_same raised, error
     end
 
     it "keeps the first run's error when the re-run's nested call fails with an error that is not a lost connection" do

@@ -132,6 +132,8 @@ module PGMQ
       # Fiber-local key (Thread#[] is fiber-local) marking that the current fiber holds an outermost checkout, the
       # same scope as the pool's own re-entrant checkout
       @checkout_key = :"pgmq_checkout_#{object_id}"
+      # Fiber-local key holding the first run's error while the outermost checkout runs its block again
+      @first_error_key = :"pgmq_first_error_#{object_id}"
     end
 
     # Executes a block with a connection from the pool
@@ -179,11 +181,13 @@ module PGMQ
             # connection_pool guards its own keys: a key left set would make every later call on this fiber nested
             Thread.handle_interrupt(DEFER_INTERRUPTS) do
               Thread.current[@checkout_key] = :held
+              Thread.current[@first_error_key] = first_error
               in_block = true
               Thread.handle_interrupt(ALLOW_INTERRUPTS) { yield conn }
             ensure
               marker = Thread.current[@checkout_key]
               Thread.current[@checkout_key] = nil
+              Thread.current[@first_error_key] = nil
             end
           rescue *LOST_CONNECTION_ERRORS
             reset = true
@@ -220,6 +224,16 @@ module PGMQ
 
         raise connection_error(e.message, first_error, tries), cause: e.cause
       end
+    end
+
+    # The first run's error the outermost {#with_connection} on this fiber kept when it ran its block again, read from
+    # inside that block's second run; nil during a first run and outside a checkout. {PGMQ::Client#transaction} uses it
+    # to report the first run's error whatever error ends the second run.
+    #
+    # @api private
+    # @return [PG::Error, nil]
+    def rerun_first_error
+      Thread.current[@first_error_key]
     end
 
     # Closes all connections in the pool
