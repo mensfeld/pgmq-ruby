@@ -953,6 +953,135 @@ describe PGMQ::Connection do
     end
   end
 
+  describe "the first run's error after a re-run" do
+    let(:connection) { PGMQ::Connection.new(TEST_DB_PARAMS, pool_size: 1, auto_reconnect: true) }
+    let(:pooled) { connection.with_connection { |conn| conn } }
+
+    after { connection.close }
+
+    it "keeps the first run's error when both runs lose the connection" do
+      runs = 0
+
+      error = assert_raises(PGMQ::Errors::ConnectionError) do
+        connection.with_connection do
+          runs += 1
+          raise PG::ConnectionBad, "server closed the connection unexpectedly" if runs == 1
+
+          raise PG::UnableToSend, "no connection to the server"
+        end
+      end
+
+      assert_equal 2, error.attempts
+      assert_kind_of PG::ConnectionBad, error.first_error
+      assert_equal "server closed the connection unexpectedly", error.first_error.message
+      assert_kind_of PG::UnableToSend, error.cause
+      assert_equal "Database connection error: no connection to the server", error.message
+      assert_includes error.detailed_message, "(first attempt: server closed the connection unexpectedly)"
+      assert_includes error.full_message(highlight: false), "(first attempt: server closed the connection unexpectedly)"
+    end
+
+    it "keeps the first run's error when the re-run fails with an error that is not a lost connection" do
+      runs = 0
+
+      error = assert_raises(PGMQ::Errors::ConnectionError) do
+        connection.with_connection do |conn|
+          runs += 1
+          raise PG::ConnectionBad, "server closed the connection unexpectedly" if runs == 1
+
+          conn.exec("SELECT * FROM pgmq_missing_table")
+        end
+      end
+
+      assert_equal 2, error.attempts
+      assert_equal "server closed the connection unexpectedly", error.first_error.message
+      assert_kind_of PG::UndefinedTable, error.cause
+    end
+
+    it "has no first error and one attempt when the block ran once" do
+      error = assert_raises(PGMQ::Errors::ConnectionError) do
+        connection.with_connection { |conn| conn.exec("SELECT * FROM pgmq_missing_table") }
+      end
+
+      assert_equal 1, error.attempts
+      assert_nil error.first_error
+      refute_includes error.detailed_message, "first attempt"
+    end
+
+    it "has no first error and one attempt with auto_reconnect disabled" do
+      connection = PGMQ::Connection.new(TEST_DB_PARAMS, pool_size: 1, auto_reconnect: false)
+
+      error = assert_raises(PGMQ::Errors::ConnectionError) do
+        connection.with_connection { raise PG::ConnectionBad, "server closed the connection unexpectedly" }
+      end
+
+      assert_equal 1, error.attempts
+      assert_nil error.first_error
+    ensure
+      connection&.close
+    end
+
+    it "has no first error when the first attempt failed in the health check, before the block ran" do
+      pooled.stubs(:finished?).returns(true).then.returns(false)
+      pooled.stubs(:reset).raises(PG::ConnectionBad, "could not connect to server").then.returns(nil)
+      runs = 0
+
+      error = assert_raises(PGMQ::Errors::ConnectionError) do
+        connection.with_connection do
+          runs += 1
+          raise PG::UnableToSend, "no connection to the server"
+        end
+      end
+
+      assert_equal 1, runs
+      assert_equal 2, error.attempts
+      assert_nil error.first_error
+    ensure
+      pooled.unstub(:finished?)
+      pooled.unstub(:reset)
+    end
+
+    it "keeps the first run's error when the re-run fails in the health check" do
+      pooled.stubs(:status).returns(PG::CONNECTION_OK).then.returns(PG::CONNECTION_BAD)
+      pooled.stubs(:reset).returns(nil).then.raises(PG::ConnectionBad, "could not connect to server")
+      runs = 0
+
+      error = assert_raises(PGMQ::Errors::ConnectionError) do
+        connection.with_connection do
+          runs += 1
+          raise PG::ConnectionBad, "server closed the connection unexpectedly"
+        end
+      end
+
+      assert_equal 1, runs
+      assert_equal 2, error.attempts
+      assert_equal "server closed the connection unexpectedly", error.first_error.message
+      assert_equal "Database connection error: could not connect to server", error.message
+    ensure
+      pooled.unstub(:status)
+      pooled.unstub(:reset)
+    end
+
+    it "keeps the first run's error when the re-run's nested call fails with an error that is not a lost connection" do
+      runs = 0
+
+      error = assert_raises(PGMQ::Errors::ConnectionError) do
+        connection.with_connection do
+          runs += 1
+          connection.with_connection do |conn|
+            raise PG::ConnectionBad, "server closed the connection unexpectedly" if runs == 1
+
+            conn.exec("SELECT * FROM pgmq_missing_table")
+          end
+        end
+      end
+
+      assert_equal 2, error.attempts
+      assert_equal "server closed the connection unexpectedly", error.first_error.message
+      assert_kind_of PG::UndefinedTable, error.cause
+      assert_match(/\ADatabase connection error: ERROR:  relation "pgmq_missing_table" does not exist/, error.message)
+    end
+  end
+
   describe "verify_connection! (private)" do
     let(:connection) { PGMQ::Connection.new(TEST_DB_PARAMS, pool_size: 1) }
 

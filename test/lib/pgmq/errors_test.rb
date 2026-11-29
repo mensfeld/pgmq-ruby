@@ -56,4 +56,23 @@ describe "PGMQ::Errors" do
       assert_equal "invalid name", error.message
     end
   end
+
+  describe PGMQ::Errors::ConnectionError do
+    it "defaults to no first error and one attempt, also when raised with a message only" do
+      error = assert_raises(PGMQ::Errors::ConnectionError) { raise PGMQ::Errors::ConnectionError, "lost" }
+
+      assert_nil error.first_error
+      assert_equal 1, error.attempts
+      assert_equal "lost", error.message
+    end
+
+    it "names the first error on one line in the detailed message only" do
+      first = PG::ConnectionBad.new("server closed the connection unexpectedly\n\tThis probably means ...\n")
+      error = PGMQ::Errors::ConnectionError.new("Database connection error: x", first_error: first, attempts: 2)
+
+      assert_equal "Database connection error: x", error.message
+      assert_equal "Database connection error: x (PGMQ::Errors::ConnectionError) (first attempt: server closed " \
+                   "the connection unexpectedly This probably means ...)", error.detailed_message
+    end
+  end
 end

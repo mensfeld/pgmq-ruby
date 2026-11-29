@@ -1279,6 +1279,26 @@ A failed `client.transaction` block, including an exception your own code raises
 block. For a database error that is the inner `PGMQ::Errors::ConnectionError`, so the `PG::Error` is in
 `e.cause.cause`. A `PGMQ::Errors::TransactionError` is raised unchanged.
 
+With `auto_reconnect: true`, a lost connection makes `with_connection` (and so every call and `client.transaction`)
+run its block once more. When that run fails too, `#cause` is the second run's error, and the error also keeps the
+first run's, which tells whether a statement may already have reached the server:
+
+```ruby
+begin
+  client.produce("orders", '{"order_id":123}')
+rescue PGMQ::Errors::ConnectionError => e
+  e.attempts     # => 2 after a re-run, else 1
+  e.first_error  # => #<PG::ConnectionBad: server closed the connection unexpectedly ...>, or nil
+  e.message      # => "Database connection error: no connection to the server" (the second run's)
+end
+```
+
+`#first_error` is `nil` when the block ran once, and also when the first attempt failed in the connection health check
+before the block ran (nothing was sent). `#message` names the second run's error only, so code that matches on it
+behaves as before; `#detailed_message` (and so `#full_message` and uncaught-error output) appends
+`(first attempt: ...)`. A failed `client.transaction` keeps the `#first_error` and `#attempts` of its own checkout,
+whose block is the whole transaction.
+
 ## Development
 
 ```bash

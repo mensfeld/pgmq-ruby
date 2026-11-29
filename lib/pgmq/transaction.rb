@@ -56,7 +56,9 @@ module PGMQ
     rescue PGMQ::Errors::TransactionError
       raise
     rescue PG::Error, StandardError => e
-      raise PGMQ::Errors::ConnectionError, "Transaction failed: #{e.message}"
+      # Keep the transaction checkout's re-run details (the block's whole run is what ran twice)
+      reruns = e.is_a?(PGMQ::Errors::ConnectionError) ? { first_error: e.first_error, attempts: e.attempts } : {}
+      raise PGMQ::Errors::ConnectionError.new("Transaction failed: #{e.message}", **reruns)
     end
 
     # Minimal wrapper that ensures all operations use the transaction connection

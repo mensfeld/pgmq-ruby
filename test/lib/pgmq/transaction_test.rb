@@ -352,6 +352,42 @@ describe PGMQ::Transaction do
         assert_equal [1, 2], runs, "expected the whole block to run once more from BEGIN"
       end
 
+      it "keeps the first run's error and both attempts when a call loses the connection on every run" do
+        msg_id = @client.produce(@queue1, to_json_msg({ job: 1 })).to_i
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) { move(@client, msg_id, [], lose_on: [1, 2]) }
+
+        assert_match(/\ATransaction failed: /, error.message)
+        assert_equal 2, error.attempts
+        assert_kind_of PG::Error, error.first_error
+      end
+
+      it "keeps the first run's error and both attempts when COMMIT loses the connection on every run" do
+        runs = 0
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            runs += 1
+            txn.produce(@queue2, to_json_msg({ job: 1 }))
+            terminate_backend(txn)
+          end
+        end
+
+        assert_equal 2, runs
+        assert_equal 2, error.attempts
+        assert_kind_of PG::Error, error.first_error
+        assert_equal 0, stored(@queue2)
+      end
+
+      it "has no first error and one attempt when the block fails without losing the connection" do
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction { |txn| txn.with_connection { |conn| conn.exec("SELECT * FROM pgmq_missing_table") } }
+        end
+
+        assert_equal 1, error.attempts
+        assert_nil error.first_error
+      end
+
       it "runs the whole block again from BEGIN when only the first run loses the connection" do
         msg_id = @client.produce(@queue1, to_json_msg({ job: 1 })).to_i
         runs = []
