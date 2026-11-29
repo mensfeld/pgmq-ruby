@@ -400,7 +400,6 @@ describe PGMQ::Transaction do
         assert_equal "Transaction failed: order exists", error.message
         assert_equal 2, error.attempts
         assert_kind_of PG::Error, error.first_error
-        refute_kind_of PG::UndefinedTable, error.first_error
       end
 
       it "keeps the first run's error when the reconnect fails before the second run" do

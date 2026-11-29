@@ -1302,7 +1302,9 @@ behaves as before; `#detailed_message` (and so `#full_message` and uncaught-erro
 `(first attempt: ...)`. A failed `client.transaction` carries the `#first_error` and `#attempts` of its own checkout,
 whatever error ends the second run (an application error included) and also when the second run never starts (the
 reconnect fails or the pool times out); a call inside the transaction that lost the connection is that first error.
-An error raised in a run that ran once, from another connection included, carries none. Only pgmq's own
+An error raised in a run that ran once, from another connection included, carries none; when the health check failed
+before that only run, `#attempts` is 2 only if the run's error came from the checkout itself (nothing was sent on the
+failed attempt either way, and `#first_error` stays nil). Only pgmq's own
 `PGMQ::Errors::ConnectionError` carries these details: an error of your own raised on the second run of a plain
 `with_connection` block, or a subclass of `ConnectionError`, is raised unchanged.
 
