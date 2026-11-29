@@ -703,6 +703,114 @@ describe PGMQ::Connection do
     end
   end
 
+  describe "nested checkouts" do
+    let(:connection) { PGMQ::Connection.new(TEST_DB_PARAMS, pool_size: 2, auto_reconnect: true) }
+
+    after { connection.close }
+
+    def lose_first_run(runs)
+      runs << runs.size + 1
+      raise PG::ConnectionBad, "server closed the connection unexpectedly" if runs.size == 1
+    end
+
+    it "does not run a nested block again by itself after a lost connection" do
+      outer_runs = 0
+      inner_runs = 0
+
+      assert_raises(PGMQ::Errors::ConnectionError) do
+        connection.with_connection do
+          outer_runs += 1
+          connection.with_connection do
+            inner_runs += 1
+            raise PG::ConnectionBad, "server closed the connection unexpectedly"
+          end
+        end
+      end
+
+      assert_equal outer_runs, inner_runs, "the nested block must run once per run of the outermost block"
+    end
+
+    it "neither health-checks nor resets the connection of a nested checkout" do
+      connection.with_connection do |outer|
+        outer.stubs(:status).returns(PG::CONNECTION_BAD)
+        outer.expects(:reset).never
+
+        assert_raises(PGMQ::Errors::ConnectionError) do
+          connection.with_connection do |inner|
+            assert_same outer, inner
+            raise PG::ConnectionBad, "server closed the connection unexpectedly"
+          end
+        end
+      ensure
+        outer.unstub(:status)
+        outer.unstub(:reset)
+      end
+    end
+
+    it "resets and runs the outermost block again, once, when a nested call loses the connection" do
+      pooled = connection.with_connection { |conn| conn }
+      pooled.expects(:reset).once
+      outer_runs = 0
+      inner_runs = []
+
+      connection.with_connection do
+        outer_runs += 1
+        connection.with_connection { connection.with_connection { lose_first_run(inner_runs) } }
+      end
+
+      assert_equal 2, outer_runs
+      assert_equal [1, 2], inner_runs
+    end
+
+    it "raises without another run when the outermost block's second run loses the connection in a nested call" do
+      outer_runs = 0
+
+      error = assert_raises(PGMQ::Errors::ConnectionError) do
+        connection.with_connection do
+          outer_runs += 1
+          connection.with_connection { raise PG::ConnectionBad, "server closed the connection unexpectedly" }
+        end
+      end
+
+      assert_equal 2, outer_runs
+      assert_equal "Database connection error: server closed the connection unexpectedly", error.message
+    end
+
+    it "does not run the block again when connecting fails with a lost-connection error" do
+      attempts = 0
+      failing = PGMQ::Connection.new(
+        lambda {
+          attempts += 1
+          raise PG::ConnectionBad, "could not connect"
+        },
+        pool_size: 1
+      )
+
+      assert_raises(PGMQ::Errors::ConnectionError) { failing.with_connection { nil } }
+      assert_equal 1, attempts
+    end
+
+    it "still runs the block again in a checkout made by another fiber" do
+      runs = []
+
+      connection.with_connection do
+        Fiber.new { connection.with_connection { lose_first_run(runs) } }.resume
+      end
+
+      assert_equal [1, 2], runs
+    end
+
+    it "still runs the block again in a checkout made by another thread" do
+      runs = []
+
+      connection.with_connection do
+        Thread.new { connection.with_connection { lose_first_run(runs) } }.join
+      end
+
+      assert_equal [1, 2], runs
+    end
+  end
+
   describe "verify_connection! (private)" do
     let(:connection) { PGMQ::Connection.new(TEST_DB_PARAMS, pool_size: 1) }
 

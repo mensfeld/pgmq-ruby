@@ -318,6 +318,86 @@ describe PGMQ::Transaction do
       end
     end
 
+    describe "a connection lost between two calls" do
+      before { @admin = PG.connect(TEST_DB_PARAMS) }
+      after { @admin.close }
+
+      # Terminates the transaction's backend and waits until it is gone, as a failover or pooler restart would
+      def terminate_backend(txn)
+        @admin.exec_params("SELECT pg_terminate_backend($1, 5000)", [txn.with_connection(&:backend_pid)])
+      end
+
+      def stored(queue)
+        @admin.exec("SELECT count(*) FROM pgmq.q_#{queue}").getvalue(0, 0).to_i
+      end
+
+      # A message move: produce on the target, then delete from the source
+      def move(client, msg_id, runs, lose_on:)
+        client.transaction do |txn|
+          runs << runs.size + 1
+          txn.produce(@queue2, to_json_msg({ job: 1 }))
+          terminate_backend(txn) if lose_on.include?(runs.size)
+          txn.delete(@queue1, msg_id)
+        end
+      end
+
+      it "commits nothing when the connection is lost on every run" do
+        msg_id = @client.produce(@queue1, to_json_msg({ job: 1 })).to_i
+        runs = []
+
+        assert_raises(PGMQ::Errors::ConnectionError) { move(@client, msg_id, runs, lose_on: [1, 2]) }
+
+        assert_equal 1, stored(@queue1), "the source message must stay"
+        assert_equal 0, stored(@queue2), "the target must stay empty"
+        assert_equal [1, 2], runs, "expected the whole block to run once more from BEGIN"
+      end
+
+      it "runs the whole block again from BEGIN when only the first run loses the connection" do
+        msg_id = @client.produce(@queue1, to_json_msg({ job: 1 })).to_i
+        runs = []
+
+        move(@client, msg_id, runs, lose_on: [1])
+
+        assert_equal 0, stored(@queue1)
+        assert_equal 1, stored(@queue2)
+        assert_equal [1, 2], runs
+      end
+
+      it "commits nothing with a callable pool when the connection is lost on every run" do
+        callable_client = PGMQ::Client.new(-> { PG.connect(TEST_DB_PARAMS) }, pool_size: 1)
+        msg_id = callable_client.produce(@queue1, to_json_msg({ job: 1 })).to_i
+        runs = []
+
+        assert_raises(PGMQ::Errors::ConnectionError) { move(callable_client, msg_id, runs, lose_on: [1, 2]) }
+
+        assert_equal 1, stored(@queue1)
+        assert_equal 0, stored(@queue2)
+        assert_equal [1, 2], runs
+      ensure
+        callable_client&.connection&.close
+      end
+
+      it "does not run a later call outside the transaction after the block rescued the lost connection" do
+        assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            txn.produce(@queue1, to_json_msg({ call: 1 }))
+            terminate_backend(txn)
+
+            begin
+              txn.produce(@queue1, to_json_msg({ call: 2 }))
+            rescue PGMQ::Errors::ConnectionError
+              nil
+            end
+
+            txn.produce(@queue2, to_json_msg({ call: 3 }))
+          end
+        end
+
+        assert_equal 0, stored(@queue1)
+        assert_equal 0, stored(@queue2)
+      end
+    end
+
     describe "connection management" do
       it "does not leak connections from transaction" do
         pool_size_before = @client.connection.pool.available

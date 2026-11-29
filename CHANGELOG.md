@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Connection Management
+- **[Fix]** A lost connection inside `PGMQ::Client#transaction` no longer commits part of the transaction (#234). Every
+  PGMQ call in the block checks out the transaction's connection again through `PGMQ::Connection#with_connection`, and
+  that nested checkout reset the connection and re-ran the call on the new session, outside the transaction. The re-run
+  and every later call committed on their own, the calls before the loss were rolled back, and `client.transaction`
+  returned normally (the final `COMMIT` only warned `there is no transaction in progress`). A transaction that moved a
+  message (`produce` on the target, `delete` on the source) lost it. A checkout nested inside another `with_connection`
+  of the same `PGMQ::Connection` on the same thread or fiber now neither health-checks, resets nor re-runs: its error
+  reaches the outermost block, which resets the connection and, with `auto_reconnect`, runs the whole block once more
+  (for a transaction: from `BEGIN`, on a fresh connection). It is the same for a callable pool.
+
 ## 0.10.0 (2026-11-24)
 
 ### Infrastructure
