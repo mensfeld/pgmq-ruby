@@ -776,6 +776,23 @@ describe PGMQ::Connection do
       assert_equal "Database connection error: server closed the connection unexpectedly", error.message
     end
 
+    it "clears the checkout key when an async interrupt ends the block" do
+      key = connection.instance_variable_get(:@checkout_key)
+      interrupted = Class.new(StandardError)
+      caller_thread = Thread.current
+
+      assert_raises(interrupted) do
+        connection.with_connection do
+          assert_equal :held, Thread.current[key]
+          caller_thread.raise(interrupted) # delivered the way Timeout delivers its error
+          sleep 1
+        end
+      end
+
+      assert_nil Thread.current[key]
+      assert_equal "1", connection.with_connection { |conn| conn.exec("SELECT 1").getvalue(0, 0) }
+    end
+
     it "does not run the block again when connecting fails with a lost-connection error" do
       attempts = 0
       failing = PGMQ::Connection.new(

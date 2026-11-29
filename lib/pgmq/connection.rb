@@ -26,6 +26,14 @@ module PGMQ
     # Default connection pool timeout in seconds
     DEFAULT_POOL_TIMEOUT = 5
 
+    # Thread.handle_interrupt mask that defers async interrupts, frozen once so a checkout allocates none
+    DEFER_INTERRUPTS = { Exception => :never }.freeze
+
+    # Thread.handle_interrupt mask that delivers async interrupts at once, for the block itself
+    ALLOW_INTERRUPTS = { Exception => :immediate }.freeze
+
+    private_constant :DEFER_INTERRUPTS, :ALLOW_INTERRUPTS
+
     # Validates the connection configuration
     CONTRACT = Contracts::Connection.new
 
@@ -151,25 +159,33 @@ module PGMQ
 
       retries = @auto_reconnect ? 1 : 0
       attempts = 0
-      lost_in_nested_call = false
 
       begin
+        lost_in_nested_call = false
+
         @pool.with do |conn|
           # Health check: verify connection is alive
           verify_connection!(conn) if @auto_reconnect
 
           reset = false
+          marker = nil
           begin
-            Thread.current[@checkout_key] = :held
-            yield conn
+            # The checkout key is set and read back with async interrupts (Timeout, Thread#raise) deferred, as
+            # connection_pool guards its own keys: a key left set would make every later call on this fiber nested
+            Thread.handle_interrupt(DEFER_INTERRUPTS) do
+              Thread.current[@checkout_key] = :held
+              Thread.handle_interrupt(ALLOW_INTERRUPTS) { yield conn }
+            ensure
+              marker = Thread.current[@checkout_key]
+              Thread.current[@checkout_key] = nil
+            end
           rescue *LOST_CONNECTION_ERRORS
             reset = true
             reset_lost_connection(conn) if @owns_connections
             raise
           ensure
             # A nested call marks the loss it saw, however the block then ends: rescued, wrapped or converted
-            lost_in_nested_call = Thread.current[@checkout_key] == :lost
-            Thread.current[@checkout_key] = nil
+            lost_in_nested_call = marker == :lost
             reset_lost_connection(conn) if lost_in_nested_call && !reset && @owns_connections
           end
         end

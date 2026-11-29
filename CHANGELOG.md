@@ -13,7 +13,8 @@
   a lost connection for the outermost checkout, which resets the connection when its block ends, also when the block
   rescued the error or wrapped it (as `client.transaction` does inside an outer `with_connection`), and, with
   `auto_reconnect`, runs the whole block once more when it raised (for a transaction: from `BEGIN`, on a fresh
-  connection). It is the same for a callable pool. A lost connection while `COMMIT` is in flight can still store the
+  connection). It is the same for a callable pool, except that the outermost checkout leaves a callable's connection as
+  it is and the re-run's health check resets it. A lost connection while `COMMIT` is in flight can still store the
   transaction's messages twice, as before.
 
 ## 0.10.0 (2026-11-24)
