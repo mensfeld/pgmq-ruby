@@ -352,6 +352,188 @@ describe PGMQ::Transaction do
         assert_equal [1, 2], runs, "expected the whole block to run once more from BEGIN"
       end
 
+      it "keeps the first run's error and both attempts when a call loses the connection on every run" do
+        msg_id = @client.produce(@queue1, to_json_msg({ job: 1 })).to_i
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) { move(@client, msg_id, [], lose_on: [1, 2]) }
+
+        assert_match(/\ATransaction failed: /, error.message)
+        assert_equal 2, error.attempts
+        assert_kind_of PG::Error, error.first_error
+        assert_match(/terminating connection|server closed the connection/, error.first_error.message,
+          "the first run's error is the delete's lost connection, not the ROLLBACK's")
+      end
+
+      it "keeps the nested call's lost error when the second run raises an application error" do
+        msg_id = @client.produce(@queue1, to_json_msg({ job: 1 })).to_i
+        runs = 0
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            runs += 1
+            raise ArgumentError, "order exists" if runs == 2
+
+            txn.produce(@queue2, to_json_msg({ job: 1 }))
+            terminate_backend(txn)
+            txn.delete(@queue1, msg_id)
+          end
+        end
+
+        assert_equal "Transaction failed: order exists", error.message
+        assert_equal 2, error.attempts
+        assert_match(/terminating connection|server closed the connection/, error.first_error.message)
+      end
+
+      it "keeps the first run's error when COMMIT loses the connection and the second run raises an application error" do
+        runs = 0
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            runs += 1
+            raise "order exists" if runs == 2
+
+            txn.produce(@queue2, to_json_msg({ job: 1 }))
+            terminate_backend(txn)
+          end
+        end
+
+        assert_equal "Transaction failed: order exists", error.message
+        assert_equal 2, error.attempts
+        assert_kind_of PG::Error, error.first_error
+      end
+
+      it "keeps the first run's error when the reconnect fails before the second run" do
+        runs = 0
+        pooled = @client.connection.with_connection { |conn| conn }
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            runs += 1
+            txn.produce(@queue2, to_json_msg({ job: 1 }))
+            terminate_backend(txn)
+            pooled.stubs(:reset).raises(PG::ConnectionBad, "connection to server failed: Connection refused")
+          end
+        end
+
+        assert_equal 1, runs
+        assert_equal 2, error.attempts
+        assert_kind_of PG::Error, error.first_error
+        assert_includes error.message, "Connection refused"
+        refute_includes error.first_error.message, "Connection refused"
+      ensure
+        pooled&.unstub(:reset)
+      end
+
+      it "keeps the first run's error when the pool times out before the second run" do
+        runs = 0
+        pool = @client.connection.pool
+        real_with = pool.method(:with)
+        checkout_key = @client.connection.instance_variable_get(:@checkout_key)
+        outermost_checkouts = 0
+        pool.define_singleton_method(:with) do |*args, **kwargs, &blk|
+          unless Thread.current[checkout_key] # nested calls reuse the outermost checkout's connection
+            outermost_checkouts += 1
+            raise ConnectionPool::TimeoutError, "timed out" if outermost_checkouts == 2
+          end
+
+          real_with.call(*args, **kwargs, &blk)
+        end
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            runs += 1
+            txn.produce(@queue2, to_json_msg({ job: 1 }))
+            terminate_backend(txn)
+          end
+        end
+
+        assert_equal 1, runs
+        assert_equal 2, error.attempts
+        assert_kind_of PG::Error, error.first_error
+        assert_match(/Connection pool timeout/, error.message)
+      ensure
+        pool.singleton_class.send(:remove_method, :with) if pool.singleton_methods.include?(:with)
+      end
+
+      it "does not take an error the caller is handling as the first run's error" do
+        error = nil
+
+        begin
+          @client.with_connection { |conn| conn.exec("SELECT * FROM pgmq_stale_unrelated_table") }
+        rescue PGMQ::Errors::ConnectionError
+          error = assert_raises(PGMQ::Errors::ConnectionError) do
+            @client.transaction do |txn|
+              txn.produce(@queue2, to_json_msg({ job: 1 }))
+              terminate_backend(txn)
+            end
+          end
+        end
+
+        assert_equal 2, error.attempts
+        refute_kind_of PG::UndefinedTable, error.first_error
+        assert_kind_of PG::Error, error.first_error
+      end
+
+      it "keeps the lost call's error when the block swallowed it and then raised" do
+        msg_id = @client.produce(@queue1, to_json_msg({ job: 1 })).to_i
+        runs = 0
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            runs += 1
+            raise ArgumentError, "gave up" if runs == 2
+
+            terminate_backend(txn)
+            begin
+              txn.delete(@queue1, msg_id)
+            rescue PGMQ::Errors::ConnectionError
+              nil
+            end
+            raise ArgumentError, "gave up"
+          end
+        end
+
+        assert_equal 2, error.attempts
+        assert_match(/terminating connection|server closed the connection/, error.first_error.message)
+      end
+
+      it "does not take re-run details from another connection's error raised in its only run" do
+        foreign = PGMQ::Errors::ConnectionError.new("foreign", first_error: PG::ConnectionBad.new("x"), attempts: 2)
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) { @client.transaction { raise foreign } }
+
+        assert_equal "Transaction failed: foreign", error.message
+        assert_equal 1, error.attempts
+        assert_nil error.first_error
+      end
+
+      it "keeps the first run's error and both attempts when COMMIT loses the connection on every run" do
+        runs = 0
+
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction do |txn|
+            runs += 1
+            txn.produce(@queue2, to_json_msg({ job: 1 }))
+            terminate_backend(txn)
+          end
+        end
+
+        assert_equal 2, runs
+        assert_equal 2, error.attempts
+        assert_kind_of PG::Error, error.first_error
+        refute_same error.cause.cause, error.first_error, "the first run's COMMIT error, not the second's"
+        assert_equal 0, stored(@queue2)
+      end
+
+      it "has no first error and one attempt when the block fails without losing the connection" do
+        error = assert_raises(PGMQ::Errors::ConnectionError) do
+          @client.transaction { |txn| txn.with_connection { |conn| conn.exec("SELECT * FROM pgmq_missing_table") } }
+        end
+
+        assert_equal 1, error.attempts
+        assert_nil error.first_error
+      end
+
       it "runs the whole block again from BEGIN when only the first run loses the connection" do
         msg_id = @client.produce(@queue1, to_json_msg({ job: 1 })).to_i
         runs = []
