@@ -325,7 +325,8 @@ normally and you see no error. You get `PGMQ::Errors::ConnectionError` only
 when the second run fails too, or right away with `auto_reconnect: false`.
 Statements that ran before the connection was lost (e.g. a `pg_notify`) can
 therefore run twice: keep the block safe to run twice, or disable
-`auto_reconnect`.
+`auto_reconnect`. When the second run fails too, the raised error keeps the
+first run's error in `#first_error` (see [Error Handling](#error-handling)).
 
 A PGMQ call (or `with_connection`) made inside the block on the same thread or
 fiber reuses the block's connection. It neither health-checks, resets nor
@@ -1280,6 +1281,32 @@ A failed `client.transaction` block, including an exception your own code raises
 `PGMQ::Errors::ConnectionError` with the message `Transaction failed: ...`. Its `#cause` is the error raised in the
 block. For a database error that is the inner `PGMQ::Errors::ConnectionError`, so the `PG::Error` is in
 `e.cause.cause`. A `PGMQ::Errors::TransactionError` is raised unchanged.
+
+With `auto_reconnect: true`, a lost connection makes `with_connection` (and so every call and `client.transaction`)
+run its block once more. When that run fails too, `#cause` is the second run's error, and the error also keeps the
+first run's, which tells whether a statement may already have reached the server:
+
+```ruby
+begin
+  client.produce("orders", '{"order_id":123}')
+rescue PGMQ::Errors::ConnectionError => e
+  e.attempts     # => 2 after a re-run, else 1
+  e.first_error  # => #<PG::ConnectionBad: server closed the connection unexpectedly ...>, or nil
+  e.message      # => "Database connection error: no connection to the server" (the second run's)
+end
+```
+
+`#first_error` is `nil` when the block ran once, and also when the first attempt failed in the connection health check
+before the block ran (nothing was sent). `#message` names the second run's error only, so code that matches on it
+behaves as before; `#detailed_message` (and so `#full_message` and uncaught-error output) appends
+`(first attempt: ...)`. A failed `client.transaction` carries the `#first_error` and `#attempts` of its own checkout,
+whatever error ends the second run (an application error included) and also when the second run never starts (the
+reconnect fails or the pool times out); a call inside the transaction that lost the connection is that first error.
+An error raised in a run that ran once, from another connection included, carries none; when the health check failed
+before that only run, `#attempts` is 2 only if the run's error came from the checkout itself (nothing was sent on the
+failed attempt either way, and `#first_error` stays nil). Only pgmq's own
+`PGMQ::Errors::ConnectionError` carries these details: an error of your own raised on the second run of a plain
+`with_connection` block, or a subclass of `ConnectionError`, is raised unchanged.
 
 ## Development
 
