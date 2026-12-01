@@ -42,7 +42,17 @@ module PGMQ
     #     txn.delete("queue", msg_id)
     #   end
     def transaction
+      # The re-run details come from this transaction's own checkout: from the error it built (also when the second
+      # run never started), or, when the second run's own error escaped unchanged (an application error, a subclass,
+      # another connection's error), from what the checkout kept while running the block again
+      runs = 0
+      first_error = nil
+      escaped = nil
+
       @connection.with_connection do |conn|
+        runs += 1
+        first_error = @connection.rerun_first_error if runs > 1
+
         conn.transaction do
           txn = TransactionalClient.new(self, conn)
 
@@ -52,11 +62,22 @@ module PGMQ
             txn.finish!
           end
         end
+      rescue => e
+        escaped = e
+        raise
       end
     rescue PGMQ::Errors::TransactionError
       raise
     rescue PG::Error, StandardError => e
-      raise PGMQ::Errors::ConnectionError, "Transaction failed: #{e.message}"
+      reruns =
+        if e.is_a?(PGMQ::Errors::ConnectionError) && !e.equal?(escaped)
+          { first_error: e.first_error, attempts: e.attempts }
+        elsif runs > 1
+          { first_error: first_error, attempts: runs }
+        else
+          {}
+        end
+      raise PGMQ::Errors::ConnectionError.new("Transaction failed: #{e.message}", **reruns)
     end
 
     # Minimal wrapper that ensures all operations use the transaction connection

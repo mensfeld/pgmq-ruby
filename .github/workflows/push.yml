@@ -24,12 +24,17 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
+        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
         with:
           bundler-cache: false
 
+      # Install into vendor/bundle, not the Ruby install. release-gem signs the gem with
+      # `gem exec sigstore-cli` outside the bundle, so gems in the Ruby install leak into the
+      # signer. json 3.x from Gemfile.lock breaks sigstore-cli 0.2.3, and the gem would be
+      # pushed without an attestation.
       - name: Bundle install
         run: |
+          bundle config set --local path vendor/bundle
           bundle install --jobs 4 --retry 3
 
-      - uses: rubygems/release-gem@7f9650160c1a4e7989fdc9855807bdbd421d8b6b # v1.4.1
+      - uses: rubygems/release-gem@2654a0fe0dc39725c07fe84d7fe863a084f2424e # v1.5.0

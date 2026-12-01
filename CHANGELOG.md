@@ -2,10 +2,42 @@
 
 ## Unreleased
 
+### Connection Management
+- **[Feature]** `PGMQ::Errors::ConnectionError#first_error` and `#attempts` (#233). With `auto_reconnect`, when
+  `PGMQ::Connection#with_connection` ran its block again after a lost connection and the re-run failed too, the raised
+  error carried only the re-run's error, in its message and `#cause`; the first run's error, the one that tells whether
+  a statement may have reached the server, was gone. `#first_error` now keeps it (`nil` when the block ran once, or
+  when the first attempt failed in the health check before the block ran) and `#attempts` is 2 after a re-run, else 1.
+  `client.transaction` carries both from its own checkout onto the `Transaction failed: ...` error, whatever error ends
+  the second run (an application error included) and also when the reconnect fails before it. `#message` is unchanged; `#detailed_message`, and so `#full_message`, appends
+  `(first attempt: ...)`.
+- **[Fix]** A lost connection inside `PGMQ::Client#transaction` no longer commits part of the transaction (#234). Every
+  PGMQ call in the block checks out the transaction's connection again through `PGMQ::Connection#with_connection`, and
+  that nested checkout reset the connection and re-ran the call on the new session, outside the transaction. The re-run
+  and every later call committed on their own, the calls before the loss were rolled back, and `client.transaction`
+  returned normally (the final `COMMIT` only warned `there is no transaction in progress`). A transaction that moved a
+  message (`produce` on the target, `delete` on the source) lost it. A checkout nested inside another `with_connection`
+  of the same `PGMQ::Connection` on the same thread or fiber now neither health-checks, resets nor re-runs. It marks
+  a lost connection for the outermost checkout, which resets the connection when its block ends, also when the block
+  rescued the error or wrapped it (as `client.transaction` does inside an outer `with_connection`), and, with
+  `auto_reconnect`, runs the whole block once more when it raised (for a transaction: from `BEGIN`, on a fresh
+  connection). It is the same for a callable pool, except that the outermost checkout leaves a callable's connection as
+  it is; the re-run's health check resets it when it is finished or its status is not `PG::CONNECTION_OK`. A lost
+  connection while `COMMIT` is in flight leaves the outcome uncertain and can still store the transaction's messages
+  twice, as before.
+
+## 0.10.0 (2026-11-24)
+
 ### Infrastructure
+- **[Fix]** The release job installs its gems into `vendor/bundle` instead of the Ruby install, so json 3.x from `Gemfile.lock` does not reach `sigstore-cli 0.2.3` (run outside the bundle by `rubygems/release-gem`), which crashed with it and made the gem go out without a Sigstore attestation. `rubygems/release-gem` is bumped to v1.4.2, which fixes the release wait that failed the job under Ruby 4.0.
 - **[Change]** Drop PostgreSQL 14 from CI and the README requirements: PGMQ v1.13.2 supports PostgreSQL 15-18 and no longer rebuilds the `pg14-pgmq` image. PostgreSQL 14 reached end of life on 2026-11-12.
 
 ### Documentation
+- **[Fix]** The `with_connection` docs said a block that loses its connection still raises
+  `PGMQ::Errors::ConnectionError` (README, 0.9.0 entry) and that the retry happens only before any SQL is sent (YARD of
+  `PGMQ::Client#with_connection`). With `auto_reconnect: true` (the default), a lost-connection error makes the whole
+  block run once more, also after it sent SQL, and a retry that succeeds raises nothing. The README and YARD now say so
+  and ask for a block that is safe to run twice, or `auto_reconnect: false`.
 - **[Fix]** The README and YARD connection-hash examples passed the hash without braces, so `PGMQ::Client.new` and
   `PGMQ::Connection.new` raised `ArgumentError`. They now wrap the hash in braces. The YARD auto-reconnect example
   passed no connection parameters and raised `PGMQ::Errors::ConfigurationError`; it now passes a connection string.

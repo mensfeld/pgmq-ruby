@@ -26,15 +26,24 @@ module PGMQ
     # Default connection pool timeout in seconds
     DEFAULT_POOL_TIMEOUT = 5
 
+    # Thread.handle_interrupt mask that defers async interrupts, frozen once so a checkout allocates none
+    DEFER_INTERRUPTS = { Exception => :never }.freeze
+
+    # Thread.handle_interrupt mask that delivers async interrupts at once, for the block itself
+    ALLOW_INTERRUPTS = { Exception => :immediate }.freeze
+
+    private_constant :DEFER_INTERRUPTS, :ALLOW_INTERRUPTS
+
     # Validates the connection configuration
     CONTRACT = Contracts::Connection.new
 
     private_constant :CONTRACT
 
     class << self
-      # Additional error message patterns (String or Regexp) that mean the connection is dead and a retry on a fresh
-      # socket is safe. Strings are matched as case-insensitive substrings; Regexps match the original message. The
-      # built-in LOST_CONNECTION_MESSAGES are always checked first - this list is appended to them.
+      # Additional error message patterns (String or Regexp) that mean the connection is dead. With +auto_reconnect+, a
+      # match makes {PGMQ::Connection#with_connection} run its block once more. Strings are matched as case-insensitive
+      # substrings; Regexps match the original message. The built-in LOST_CONNECTION_MESSAGES are always checked first -
+      # this list is appended to them.
       #
       # Thread-safe: reads are lock-free (frozen array swap); writes should be done at boot time before forking workers.
       #
@@ -120,6 +129,11 @@ module PGMQ
       # reset or close them after a failure; only connections we open ourselves are reset.
       @owns_connections = !conn_params.respond_to?(:call)
       @pool = create_pool
+      # Fiber-local key (Thread#[] is fiber-local) marking that the current fiber holds an outermost checkout, the
+      # same scope as the pool's own re-entrant checkout
+      @checkout_key = :"pgmq_checkout_#{object_id}"
+      # Fiber-local key holding the first run's error while the outermost checkout runs its block again
+      @first_error_key = :"pgmq_first_error_#{object_id}"
     end
 
     # Executes a block with a connection from the pool
@@ -127,38 +141,99 @@ module PGMQ
     # When the block raises `PG::ConnectionBad` or `PG::UnableToSend`, the connection is reset before it goes back to
     # the pool, so the next checkout gets a working one. Connections from a callable are left as they are.
     #
+    # With `auto_reconnect`, a lost-connection error (see {#connection_lost_error?}) raised by the health check or the
+    # block makes the whole block run once more, on whichever connection the pool hands out next. Statements the first
+    # run already sent can run twice. A retry that succeeds returns normally.
+    #
+    # A call made inside the block on the same fiber (every PGMQ call inside {PGMQ::Client#transaction} is one) is a
+    # nested checkout: it gets the same connection, and it neither health-checks, resets nor re-runs, so it never runs
+    # again on a new session, where it would commit outside the transaction the outermost block opened. A lost
+    # connection there raises {PGMQ::Errors::ConnectionError} and is marked for the outermost checkout: that one resets
+    # the connection when its block ends, however it ends, and, with `auto_reconnect`, when the block raises, runs it
+    # again as a whole. A call on another `PGMQ::Connection` is not nested and marks nothing here.
+    #
     # @yield [PG::Connection] database connection
     # @return [Object] result of the block
-    # @raise [PGMQ::Errors::ConnectionError] if the block raises any `PG::Error` (the original is in `#cause`), or a
-    #   connection cannot be obtained
-    def with_connection
+    # @raise [PGMQ::Errors::ConnectionError] if the block raises any `PG::Error` (the original is in `#cause`) and it is
+    #   not retried or the retry fails too, or a connection cannot be obtained. After a re-run, its
+    #   {PGMQ::Errors::ConnectionError#first_error} is the error the first run raised (a nested call's lost
+    #   connection when there was one) and {PGMQ::Errors::ConnectionError#attempts} is 2
+    def with_connection(&)
+      return with_nested_connection(&) if Thread.current[@checkout_key]
+
       retries = @auto_reconnect ? 1 : 0
-      attempts = 0
+      tries = 0
+      first_error = nil
 
       begin
+        tries += 1
+        in_block = false
+        nested_loss = nil
+
         @pool.with do |conn|
           # Health check: verify connection is alive
           verify_connection!(conn) if @auto_reconnect
 
+          reset = false
+          marker = nil
           begin
-            yield conn
+            # The checkout key is set and read back with async interrupts (Timeout, Thread#raise) deferred, as
+            # connection_pool guards its own keys: a key left set would make every later call on this fiber nested
+            Thread.handle_interrupt(DEFER_INTERRUPTS) do
+              Thread.current[@checkout_key] = :held
+              Thread.current[@first_error_key] = first_error
+              in_block = true
+              Thread.handle_interrupt(ALLOW_INTERRUPTS) { yield conn }
+            ensure
+              marker = Thread.current[@checkout_key]
+              Thread.current[@checkout_key] = nil
+              Thread.current[@first_error_key] = nil
+            end
           rescue *LOST_CONNECTION_ERRORS
+            reset = true
             reset_lost_connection(conn) if @owns_connections
             raise
+          ensure
+            # A nested call marks the loss it saw (its PG::Error), however the block then ends: rescued, wrapped or
+            # converted
+            nested_loss = marker if marker.is_a?(PG::Error)
+            reset_lost_connection(conn) if nested_loss && !reset && @owns_connections
           end
         end
       rescue PG::Error => e
-        attempts += 1
+        # If connection error (here or in a nested call) and auto_reconnect enabled, try once more
+        if tries <= retries && (nested_loss || connection_lost_error?(e))
+          first_error = nested_loss || (e if in_block)
+          retry
+        end
 
-        # If connection error and auto_reconnect enabled, try once more
-        retry if attempts <= retries && connection_lost_error?(e)
-
-        raise PGMQ::Errors::ConnectionError, "Database connection error: #{e.message}"
+        raise connection_error("Database connection error: #{e.message}", first_error, tries)
       rescue ConnectionPool::TimeoutError => e
-        raise PGMQ::Errors::ConnectionError, "Connection pool timeout: #{e.message}"
+        raise connection_error("Connection pool timeout: #{e.message}", first_error, tries)
       rescue ConnectionPool::PoolShuttingDownError => e
-        raise PGMQ::Errors::ConnectionError, "Connection pool is closed: #{e.message}"
+        raise connection_error("Connection pool is closed: #{e.message}", first_error, tries)
+      rescue => e
+        # A nested call lost the connection and the block raised: run it again as a whole
+        if nested_loss && tries <= retries
+          first_error = nested_loss
+          retry
+        end
+
+        # Only pgmq's own ConnectionError takes the re-run details; a subclass keeps its class and identity
+        raise unless tries > 1 && e.instance_of?(PGMQ::Errors::ConnectionError)
+
+        raise connection_error(e.message, first_error, tries), cause: e.cause
       end
+    end
+
+    # The first run's error the outermost {#with_connection} on this fiber kept when it ran its block again, read from
+    # inside that block's second run; nil during a first run and outside a checkout. {PGMQ::Client#transaction} uses it
+    # to report the first run's error whatever error ends the second run.
+    #
+    # @api private
+    # @return [PG::Error, nil]
+    def rerun_first_error
+      Thread.current[@first_error_key]
     end
 
     # Closes all connections in the pool
@@ -232,8 +307,7 @@ module PGMQ
     # patterns (strings matched as case-insensitive substrings, Regexps matched against the original message).
     #
     # @param error [PG::Error] the error to check
-    # @return [Boolean] true if the connection was lost and a retry on a
-    #   fresh connection is appropriate
+    # @return [Boolean] true if the connection was lost and a retry is appropriate
     def connection_lost_error?(error)
       return true if LOST_CONNECTION_ERRORS.any? { |klass| error.is_a?(klass) }
 
@@ -251,6 +325,36 @@ module PGMQ
         else downcased.include?(pattern)
         end
       end
+    end
+
+    # Builds the error {#with_connection} raises
+    #
+    # @param message [String]
+    # @param first_error [PG::Error, nil] the error the block raised on its first run, when it ran again
+    # @param tries [Integer] checkouts made, 1 or 2
+    # @return [PGMQ::Errors::ConnectionError]
+    def connection_error(message, first_error, tries)
+      PGMQ::Errors::ConnectionError.new(message, first_error: first_error, attempts: tries)
+    end
+
+    # Runs a block on the connection the current fiber already holds through an outer {#with_connection}.
+    #
+    # It skips the health check, the reset and the re-run: the outer block owns the connection and any transaction on
+    # it. Resetting here would end that transaction, and a re-run on the reset connection would commit on its own. A
+    # lost connection is marked for the outermost checkout, which resets the connection however its block ends.
+    #
+    # @yield [PG::Connection] the outer checkout's connection
+    # @return [Object] result of the block
+    # @raise [PGMQ::Errors::ConnectionError] if the block raises any `PG::Error` (the original is in `#cause`)
+    def with_nested_connection
+      @pool.with { |conn| yield conn }
+    rescue PG::Error => e
+      # Mark the first loss for the outermost checkout, which keeps it as the first run's error when it runs again
+      if connection_lost_error?(e) && !Thread.current[@checkout_key].is_a?(PG::Error)
+        Thread.current[@checkout_key] = e
+      end
+
+      raise PGMQ::Errors::ConnectionError, "Database connection error: #{e.message}"
     end
 
     # Verifies a connection is alive and working.

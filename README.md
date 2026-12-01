@@ -315,7 +315,29 @@ without standing up a second connection pool. The connection is health-checked
 (when `auto_reconnect` is enabled) and returned to the pool when the block exits.
 If the block raises `PG::ConnectionBad` or `PG::UnableToSend`, the connection is
 reset before it goes back to the pool (connections from a callable are left as
-they are); you still get `PGMQ::Errors::ConnectionError`.
+they are).
+
+With `auto_reconnect: true` (the default), a lost-connection error (see
+[Extending the lost-connection error matchers](#extending-the-lost-connection-error-matchers))
+makes `with_connection` run the **whole block** once more, on whichever
+connection the pool hands out next. If that run succeeds, the call returns
+normally and you see no error. You get `PGMQ::Errors::ConnectionError` only
+when the second run fails too, or right away with `auto_reconnect: false`.
+Statements that ran before the connection was lost (e.g. a `pg_notify`) can
+therefore run twice: keep the block safe to run twice, or disable
+`auto_reconnect`. When the second run fails too, the raised error keeps the
+first run's error in `#first_error` (see [Error Handling](#error-handling)).
+
+A PGMQ call (or `with_connection`) made inside the block on the same thread or
+fiber reuses the block's connection. It neither health-checks, resets nor
+re-runs, so it never runs again on its own on a new connection: this is what
+keeps [`client.transaction`](#transaction-support) atomic. A lost connection
+there raises `PGMQ::Errors::ConnectionError` in the block. When the block ends,
+however it ends, the outer `with_connection` resets the connection (one it
+opened itself; a callable's connection is left as it is), and with
+`auto_reconnect`, if the block raised, runs it again as a whole. A call from
+another thread or fiber, or on a different client's connection, is a checkout
+of its own and is not nested.
 
 ```ruby
 # Fire a custom NOTIFY alongside your queues
@@ -374,11 +396,10 @@ pattern) raise `PGMQ::Errors::ConfigurationError` immediately so
 misconfiguration can't silently disable retries.
 
 > **Reserve these options for connection-level failures.** A "reconnectable"
-> error means the socket is dead and a retry on a fresh connection is safe.
-> Do **not** add patterns or classes for query-level errors (deadlocks,
-> constraint violations, statement timeouts) - those will replay your
-> operation against a healthy connection and may cause duplicate work or
-> mask bugs.
+> error should mean the socket is dead. Do **not** add patterns or classes for
+> query-level errors (deadlocks, constraint violations, statement timeouts) -
+> those will replay your operation against a healthy connection and may cause
+> duplicate work or mask bugs.
 
 **Connection Pool Benefits:**
 - **Thread-safe** - Multiple threads can safely share a single client
@@ -977,6 +998,12 @@ end
 - Wraps PostgreSQL's native transaction support (similar to rdkafka-ruby providing Kafka transactions)
 - All operations within the block execute in a single PostgreSQL transaction
 - If any operation fails, the entire transaction is rolled back automatically
+- If the connection is lost inside the block, no operation is re-run on its own on a new connection, where it would
+  commit outside the transaction. With `auto_reconnect: true` (the default), the whole block runs once more from
+  `BEGIN` on a fresh connection; if that run fails too, or with `auto_reconnect: false`, `client.transaction` raises
+  `PGMQ::Errors::ConnectionError`. A connection lost before `COMMIT` commits nothing. One lost while `COMMIT` is in
+  flight leaves the outcome uncertain: the transaction may have committed before its reply was lost, and the run from
+  `BEGIN` then stores its messages again. Keep the block safe to run twice
 - The transactional client delegates all `PGMQ::Client` methods for convenience
 - The transactional client is bound to the thread/fiber that opened the transaction and is valid only inside the
   block: using it from another thread or fiber, or after the block returns, raises `PGMQ::Errors::TransactionError`
@@ -1254,6 +1281,32 @@ A failed `client.transaction` block, including an exception your own code raises
 `PGMQ::Errors::ConnectionError` with the message `Transaction failed: ...`. Its `#cause` is the error raised in the
 block. For a database error that is the inner `PGMQ::Errors::ConnectionError`, so the `PG::Error` is in
 `e.cause.cause`. A `PGMQ::Errors::TransactionError` is raised unchanged.
+
+With `auto_reconnect: true`, a lost connection makes `with_connection` (and so every call and `client.transaction`)
+run its block once more. When that run fails too, `#cause` is the second run's error, and the error also keeps the
+first run's, which tells whether a statement may already have reached the server:
+
+```ruby
+begin
+  client.produce("orders", '{"order_id":123}')
+rescue PGMQ::Errors::ConnectionError => e
+  e.attempts     # => 2 after a re-run, else 1
+  e.first_error  # => #<PG::ConnectionBad: server closed the connection unexpectedly ...>, or nil
+  e.message      # => "Database connection error: no connection to the server" (the second run's)
+end
+```
+
+`#first_error` is `nil` when the block ran once, and also when the first attempt failed in the connection health check
+before the block ran (nothing was sent). `#message` names the second run's error only, so code that matches on it
+behaves as before; `#detailed_message` (and so `#full_message` and uncaught-error output) appends
+`(first attempt: ...)`. A failed `client.transaction` carries the `#first_error` and `#attempts` of its own checkout,
+whatever error ends the second run (an application error included) and also when the second run never starts (the
+reconnect fails or the pool times out); a call inside the transaction that lost the connection is that first error.
+An error raised in a run that ran once, from another connection included, carries none; when the health check failed
+before that only run, `#attempts` is 2 only if the run's error came from the checkout itself (nothing was sent on the
+failed attempt either way, and `#first_error` stays nil). Only pgmq's own
+`PGMQ::Errors::ConnectionError` carries these details: an error of your own raised on the second run of a plain
+`with_connection` block, or a subclass of `ConnectionError`, is raised unchanged.
 
 ## Development
 
