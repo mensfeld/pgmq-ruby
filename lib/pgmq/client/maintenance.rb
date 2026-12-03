@@ -71,7 +71,7 @@ module PGMQ
       #
       # @param queue_name [String] name of the queue whose archive table to convert
       # @param partition_interval [String] partition interval passed to pg_partman (default: "10000" rows or a time
-      #   expression such as "daily" / "1 month")
+      #   expression such as "1 day" / "1 month")
       # @param retention_interval [String] retention interval passed to pg_partman (default: "100000")
       # @param leading_partition [Integer] number of leading partitions pg_partman should pre-create (default: 10)
       # @return [void]
@@ -83,7 +83,7 @@ module PGMQ
       #
       # @example Convert with time-based daily partitioning
       #   client.convert_archive_partitioned("orders",
-      #     partition_interval: "daily",
+      #     partition_interval: "1 day",
       #     retention_interval: "30 days"
       #   )
       # @note Requires the `pg_partman` PostgreSQL extension. If pg_partman is not installed and the archive table

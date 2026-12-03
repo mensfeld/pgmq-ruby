@@ -39,7 +39,7 @@ module PGMQ
       # Requires pg_partman extension to be installed
       #
       # @param queue_name [String] name of the queue
-      # @param partition_interval [String] partition interval (e.g., "daily", "10000")
+      # @param partition_interval [String] partition interval (e.g., "1 day", "10000")
       # @param retention_interval [String] retention interval (e.g., "7 days", "100000")
       # @param tune_autovacuum [Boolean, Hash] when truthy, tune autovacuum on the new queue's tables after creation.
       #   Pass +true+ for PGMQ-tuned defaults, or a Hash forwarded to {Autovacuum#tune_autovacuum}. Defaults to
@@ -51,7 +51,7 @@ module PGMQ
       #
       # @example
       #   client.create_partitioned("big_queue",
-      #     partition_interval: "daily",
+      #     partition_interval: "1 day",
       #     retention_interval: "7 days"
       #   )  # => true
       #
