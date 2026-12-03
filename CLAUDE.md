@@ -13,7 +13,7 @@ This is **NOT** a full job processing framework. Framework features (instrumenta
 - Thread-safe connection pooling (transport layer)
 - PostgreSQL transaction support (database primitive, not framework abstraction)
 - Framework-agnostic (works with Rails, Sinatra, plain Ruby)
-- Minimal dependencies (only `pg` and `connection_pool`)
+- Minimal dependencies (only `pg`, `connection_pool` and `zeitwerk`)
 - No instrumentation/observability layer (framework concern)
 
 ## Development Commands
@@ -197,7 +197,7 @@ client = PGMQ::Client.new(
 client.transaction do |txn|
   msg = txn.read('pending', vt: 30)
   if msg
-    txn.produce('processed', msg.payload)
+    txn.produce('processed', msg.message)
     txn.delete('pending', msg.msg_id)
   end
 end
@@ -208,15 +208,18 @@ end
 ```ruby
 # Efficient message consumption
 loop do
-  msg = client.read_with_poll('orders',
+  # Returns an Array of messages ([] when none arrived)
+  messages = client.read_with_poll('orders',
     vt: 30,
     max_poll_seconds: 5,
     poll_interval_ms: 100
   )
-  break unless msg
+  break if messages.empty?
 
-  process(msg)
-  client.delete('orders', msg.msg_id)
+  messages.each do |msg|
+    process(msg)
+    client.delete('orders', msg.msg_id)
+  end
 end
 ```
 
@@ -258,14 +261,15 @@ Located in `test/support/database_helpers.rb`:
 ## CI/CD
 
 GitHub Actions workflows in `.github/workflows/`:
-- **ci.yml** - Runs minitest on all Ruby versions (3.3, 3.4, 4.0)
+- **ci.yml** - Runs minitest on Ruby 3.3, 3.4, 4.0 and 4.1.0-preview1 (preview allowed to fail) against PostgreSQL 15-18
 - **push.yml** - Additional checks on push
 
 ## Dependencies
 
 **Runtime:**
 - `pg` (~> 1.5) - PostgreSQL adapter
-- `connection_pool` (~> 2.4) - Thread-safe connection pooling
+- `connection_pool` (>= 2.4, < 4) - Thread-safe connection pooling
+- `zeitwerk` (~> 2.6) - Code loading
 
 **Development:**
 - `minitest` - Testing framework
@@ -276,7 +280,7 @@ GitHub Actions workflows in `.github/workflows/`:
 ## Version Information
 
 - Minimum Ruby: 3.3.0
-- Supported PostgreSQL: 14-18 with PGMQ extension
+- Supported PostgreSQL: 15-18 with PGMQ extension
 - License: LGPL-3.0
 
 ## Important Files
