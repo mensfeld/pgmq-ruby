@@ -420,7 +420,7 @@ client.create("queue_name")      # => false (idempotent)
 
 # Create partitioned queue (requires pg_partman)
 client.create_partitioned("queue_name",
-  partition_interval: "daily",
+  partition_interval: "1 day",
   retention_interval: "7 days"
 )  # => true/false
 
@@ -562,7 +562,7 @@ client.tune_autovacuum("orders", archive_settings: { autovacuum_vacuum_scale_fac
 client.create("orders", tune_autovacuum: true)
 client.create("orders", tune_autovacuum: { queue_settings: { fillfactor: 80 }, archive: false })
 client.create_unlogged("fast", tune_autovacuum: true)
-client.create_partitioned("big", partition_interval: "daily",
+client.create_partitioned("big", partition_interval: "1 day",
   retention_interval: "7 days", tune_autovacuum: true)
 ```
 
@@ -889,7 +889,7 @@ client.convert_archive_partitioned("queue_name")
 
 # Custom partition/retention intervals (same syntax as create_partitioned)
 client.convert_archive_partitioned("queue_name",
-  partition_interval: "daily",
+  partition_interval: "1 day",
   retention_interval: "30 days"
 )
 
