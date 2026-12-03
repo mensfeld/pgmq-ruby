@@ -1079,7 +1079,7 @@ bindings = client.list_topic_bindings(queue_name: "all_orders")
 
 # Test which queues a routing key would match (for debugging)
 matches = client.test_routing("orders.new.priority")
-# => [{ pattern: "orders.#", queue_name: "all_orders" }, ...]
+# => [{ pattern: "#", queue_name: "audit_log" }]
 
 # Validate routing keys and patterns
 client.validate_routing_key("orders.new.priority")  # => true

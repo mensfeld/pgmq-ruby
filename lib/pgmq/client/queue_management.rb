@@ -12,7 +12,7 @@ module PGMQ
       # @param queue_name [String] name of the queue to create
       # @param tune_autovacuum [Boolean, Hash] when truthy, tune autovacuum on the new queue's tables after creation.
       #   Pass +true+ for PGMQ-tuned defaults, or a Hash of options forwarded to {Autovacuum#tune_autovacuum}
-      #   (e.g. +{scale_factor: 0.005, archive: false}+). Defaults to +false+ (no change).
+      #   (e.g. +{queue_settings: { fillfactor: 80 }, archive: false}+). Defaults to +false+ (no change).
       # @return [Boolean] true if queue was created, false if it already existed
       # @raise [PGMQ::Errors::InvalidQueueNameError] if queue name is invalid
       # @raise [PGMQ::Errors::ConnectionError] if database operation fails
