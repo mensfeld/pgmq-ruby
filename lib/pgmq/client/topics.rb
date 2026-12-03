@@ -210,8 +210,11 @@ module PGMQ
       # @return [Array<Hash>] array of matched bindings with pattern and queue_name
       #
       # @example Test routing
+      #   # With the bindings from the bind_topic examples
       #   matches = client.test_routing("orders.new")
-      #   # => [{ pattern: "orders.*", queue_name: "new_orders" }, ...]
+      #   # => [{ pattern: "orders.#", queue_name: "order_audit_log" },
+      #   #     { pattern: "orders.*", queue_name: "all_order_events" },
+      #   #     { pattern: "orders.new", queue_name: "new_orders" }]
       def test_routing(routing_key)
         result = with_connection do |conn|
           conn.exec_params(
