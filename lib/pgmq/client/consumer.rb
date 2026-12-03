@@ -250,7 +250,7 @@ module PGMQ
       # @example Monitor for stuck groups
       #   heads = client.read_grouped_head("jobs", vt: 30, qty: 100)
       #   heads.each do |msg|
-      #     alert_if_stuck(msg) if msg.enqueued_at < Time.now - 3600
+      #     alert_if_stuck(msg) if Time.parse(msg.enqueued_at) < Time.now - 3600
       #   end
       # @note Requires PGMQ v1.11.1+.
       def read_grouped_head(queue_name, vt: DEFAULT_VT, qty: 1)

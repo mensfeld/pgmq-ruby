@@ -26,6 +26,13 @@
   connection while `COMMIT` is in flight leaves the outcome uncertain and can still store the transaction's messages
   twice, as before.
 
+### Documentation
+- **[Fix]** Three examples raised or showed output the code cannot produce. The YARD of `PGMQ::Client#create` gave
+  `{scale_factor: 0.005, archive: false}` as a `tune_autovacuum:` Hash, which raises `ArgumentError`; it now uses
+  `queue_settings:`. The YARD of `#read_grouped_head` compared `msg.enqueued_at` (a String) with a `Time`, which raises
+  `ArgumentError`; it now parses it with `Time.parse`. The `#test_routing` outputs in the README and YARD showed
+  bindings that do not match the routing key; they now show a match the bindings produce.
+
 ## 0.10.0 (2026-11-24)
 
 ### Infrastructure
