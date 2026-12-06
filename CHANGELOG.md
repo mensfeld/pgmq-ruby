@@ -27,6 +27,9 @@
   twice, as before.
 
 ### Documentation
+- **[Fix]** The YARD of `PGMQ::Client#transaction` did not say that with `auto_reconnect` (the default) a lost
+  connection makes the whole block run once more from `BEGIN`, Ruby code in it included. It now says so, as the README
+  does, and asks for a block that is safe to run twice, or `auto_reconnect: false`.
 - **[Fix]** Three examples raised or showed output the code cannot produce. The YARD of `PGMQ::Client#create` gave
   `{scale_factor: 0.005, archive: false}` as a `tune_autovacuum:` Hash, which raises `ArgumentError`; it now uses
   `queue_settings:`. The YARD of `#read_grouped_head` compared `msg.enqueued_at` (a String) with a `Time`, which raises
