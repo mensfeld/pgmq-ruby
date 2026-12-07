@@ -999,11 +999,11 @@ end
 - All operations within the block execute in a single PostgreSQL transaction
 - If any operation fails, the entire transaction is rolled back automatically
 - If the connection is lost inside the block, no operation is re-run on its own on a new connection, where it would
-  commit outside the transaction. With `auto_reconnect: true` (the default), the whole block runs once more from
-  `BEGIN` on a fresh connection; if that run fails too, or with `auto_reconnect: false`, `client.transaction` raises
-  `PGMQ::Errors::ConnectionError`. A connection lost before `COMMIT` commits nothing. One lost while `COMMIT` is in
-  flight leaves the outcome uncertain: the transaction may have committed before its reply was lost, and the run from
-  `BEGIN` then stores its messages again. Keep the block safe to run twice
+  commit outside the transaction. With `auto_reconnect: true` (the default), the whole block, your own Ruby code in it
+  included, runs once more from `BEGIN` on a fresh connection; if that run fails too, or with `auto_reconnect: false`,
+  `client.transaction` raises `PGMQ::Errors::ConnectionError`. A connection lost before `COMMIT` commits nothing. One
+  lost while `COMMIT` is in flight leaves the outcome uncertain: the transaction may have committed before its reply
+  was lost, and the run from `BEGIN` then stores its messages again. Keep the block safe to run twice
 - The transactional client delegates all `PGMQ::Client` methods for convenience
 - The transactional client is bound to the thread/fiber that opened the transaction and is valid only inside the
   block: using it from another thread or fiber, or after the block returns, raises `PGMQ::Errors::TransactionError`

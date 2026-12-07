@@ -31,6 +31,12 @@ module PGMQ
     # operations made from the calling thread/fiber while the block runs. The yielded client raises
     # {PGMQ::Errors::TransactionError} when used from another thread or fiber, or after the block has returned.
     #
+    # With `auto_reconnect` (the default), a lost connection inside the block makes the whole block run once more, from
+    # `BEGIN` on a fresh connection (see {PGMQ::Connection#with_connection}). Your own Ruby code in the block runs again
+    # too, not only its PGMQ calls. A connection lost before `COMMIT` commits nothing; one lost while `COMMIT` is in
+    # flight leaves the outcome uncertain, and the second run can store the messages again. Keep the block safe to run
+    # twice, or disable `auto_reconnect`.
+    #
     # @yield [PGMQ::Client] transactional client using the same connection
     # @return [Object] result of the block
     # @raise [PGMQ::Errors::TransactionError] if the transactional client was misused and the error was not rescued
