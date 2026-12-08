@@ -220,7 +220,7 @@ module PGMQ
       else
         return delay_argument(delay.is_a?(Integer) ? delay.to_i : delay.to_f, index) if delay.is_a?(Numeric)
 
-        ["$#{index}::timestamptz", delay.to_time.utc.iso8601(6)]
+        ["$#{index}::timestamptz", delay.to_time.getutc.iso8601(6)]
       end
     end
   end

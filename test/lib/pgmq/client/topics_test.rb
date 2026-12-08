@@ -282,6 +282,15 @@ describe PGMQ::Client::Topics do
       assert_equal 2, read_messages.size
     end
 
+    it "accepts a frozen non-UTC Time delay and leaves it unchanged" do
+      delay = Time.new(2099, 1, 1, 12, 0, 0, "+02:00").freeze
+
+      @client.produce_batch_topic("orders.new", [to_json_msg({ id: 1 })], delay: delay)
+
+      assert_nil @client.read(@queue_name, vt: 30)
+      assert_equal 7200, delay.utc_offset
+    end
+
     it "supports headers with absolute timestamp delay (Time)" do
       future = Time.now + 2
       @client.produce_batch_topic("orders.new",

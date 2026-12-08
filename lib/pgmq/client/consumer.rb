@@ -98,7 +98,8 @@ module PGMQ
 
       # Reads messages with long-polling support
       #
-      # Polls the queue for messages, waiting up to max_poll_seconds if queue is empty
+      # Polls the queue for messages, waiting up to max_poll_seconds if queue is empty. PGMQ checks the deadline before
+      # the first read, so a max_poll_seconds of 0 or less reads nothing and returns [], even when a message is visible.
       #
       # @param queue_name [String] name of the queue
       # @param vt [Integer] visibility timeout in seconds
@@ -189,7 +190,8 @@ module PGMQ
       # Reads messages using SQS-style grouped ordering with long-polling support
       #
       # Combines SQS-style throughput-first grouped ordering with long-polling. Blocks up to max_poll_seconds if the
-      # queue is empty, returning as soon as any message arrives.
+      # queue is empty, returning as soon as any message arrives. PGMQ checks the deadline before the first read, so a
+      # max_poll_seconds of 0 or less reads nothing and returns [], even when a message is visible.
       #
       # @param queue_name [String] name of the queue
       # @param vt [Integer] visibility timeout in seconds

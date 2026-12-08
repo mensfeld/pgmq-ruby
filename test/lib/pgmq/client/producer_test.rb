@@ -70,6 +70,15 @@ describe PGMQ::Client::Producer do
       assert_equal({ "ts" => "delayed" }, JSON.parse(msg.message))
     end
 
+    it "accepts a frozen non-UTC Time delay and leaves it unchanged" do
+      delay = Time.new(2099, 1, 1, 12, 0, 0, "+02:00").freeze
+
+      @client.produce(@queue_name, to_json_msg({ ts: "frozen" }), delay: delay)
+
+      assert_nil @client.read(@queue_name, vt: 30)
+      assert_equal 7200, delay.utc_offset
+    end
+
     it "sends message immediately when timestamp delay is in the past" do
       past = Time.now - 10
 
@@ -333,6 +342,15 @@ describe PGMQ::Client::Producer do
       read_messages = @client.read_batch(@queue_name, vt: 30, qty: 2)
 
       assert_equal 2, read_messages.size
+    end
+
+    it "accepts a frozen non-UTC Time delay and leaves it unchanged" do
+      delay = Time.new(2099, 1, 1, 12, 0, 0, "+02:00").freeze
+
+      @client.produce_batch(@queue_name, [to_json_msg({ id: 1 }), to_json_msg({ id: 2 })], delay: delay)
+
+      assert_nil @client.read(@queue_name, vt: 30)
+      assert_equal 7200, delay.utc_offset
     end
 
     it "sends batch immediately when timestamp delay is in the past" do
