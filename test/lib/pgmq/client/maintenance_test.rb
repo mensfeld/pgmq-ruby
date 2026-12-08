@@ -141,7 +141,7 @@ describe PGMQ::Client::Maintenance do
 
       Thread.new do
         sleep 0.1
-        @client.instance_eval { with_connection { |c| c.exec("NOTIFY \"#{channel}\"") } }
+        @client.with_connection { |c| c.exec("NOTIFY \"#{channel}\"") }
       end
 
       result = @client.wait_for_notify(queue_name, timeout: 3)
@@ -157,7 +157,7 @@ describe PGMQ::Client::Maintenance do
 
       Thread.new do
         sleep 0.1
-        @client.instance_eval { with_connection { |c| c.exec("NOTIFY \"#{channel}\", 'hello'") } }
+        @client.with_connection { |c| c.exec("NOTIFY \"#{channel}\", 'hello'") }
       end
 
       @client.wait_for_notify(queue_name, timeout: 3) do |ch, pid, _payload|
@@ -175,7 +175,7 @@ describe PGMQ::Client::Maintenance do
 
       Thread.new do
         sleep 0.1
-        @client.instance_eval { with_connection { |c| c.exec("NOTIFY \"#{channel}\"") } }
+        @client.with_connection { |c| c.exec("NOTIFY \"#{channel}\"") }
       end
 
       assert_raises(RuntimeError) do
@@ -246,17 +246,14 @@ describe PGMQ::Client::Maintenance do
 
       @client.convert_archive_partitioned(@queue_name)
 
-      queue = @queue_name
-      is_partitioned = @client.instance_eval do
-        with_connection do |conn|
-          result = conn.exec_params(
-            "SELECT relkind FROM pg_class " \
-            "JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace " \
-            "WHERE nspname = 'pgmq' AND relname = $1",
-            ["a_#{queue}"]
-          )
-          result.ntuples.positive? && result[0]["relkind"] == "p"
-        end
+      is_partitioned = @client.with_connection do |conn|
+        result = conn.exec_params(
+          "SELECT relkind FROM pg_class " \
+          "JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace " \
+          "WHERE nspname = 'pgmq' AND relname = $1",
+          ["a_#{@queue_name}"]
+        )
+        result.ntuples.positive? && result[0]["relkind"] == "p"
       end
 
       assert is_partitioned, "archive table should be partitioned (relkind='p') after conversion"
@@ -270,17 +267,14 @@ describe PGMQ::Client::Maintenance do
         retention_interval: "30 days",
         leading_partition: 5)
 
-      queue = @queue_name
-      is_partitioned = @client.instance_eval do
-        with_connection do |conn|
-          result = conn.exec_params(
-            "SELECT relkind FROM pg_class " \
-            "JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace " \
-            "WHERE nspname = 'pgmq' AND relname = $1",
-            ["a_#{queue}"]
-          )
-          result.ntuples.positive? && result[0]["relkind"] == "p"
-        end
+      is_partitioned = @client.with_connection do |conn|
+        result = conn.exec_params(
+          "SELECT relkind FROM pg_class " \
+          "JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace " \
+          "WHERE nspname = 'pgmq' AND relname = $1",
+          ["a_#{@queue_name}"]
+        )
+        result.ntuples.positive? && result[0]["relkind"] == "p"
       end
 
       assert is_partitioned
