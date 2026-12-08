@@ -29,7 +29,8 @@
 ### Message Operations
 - **[Fix]** A `Time` given as `vt:` to `set_vt`, `set_vt_batch` and `set_vt_multi`, or as `delay:` to `produce`,
   `produce_batch` and `produce_batch_topic`, is no longer converted to UTC in place: the caller's `Time` keeps its
-  offset, and a frozen non-UTC `Time` no longer raises `FrozenError`.
+  offset, and a frozen non-UTC `Time` no longer raises (`FrozenError`, or `PGMQ::Errors::ConnectionError` from
+  `set_vt_multi` and inside `transaction`).
 
 ### Documentation
 - **[Fix]** The YARD of `PGMQ::Client#transaction` did not say that with `auto_reconnect` (the default) a lost

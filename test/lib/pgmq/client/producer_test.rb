@@ -70,7 +70,7 @@ describe PGMQ::Client::Producer do
       assert_equal({ "ts" => "delayed" }, JSON.parse(msg.message))
     end
 
-    it "accepts a frozen non-UTC Time delay and leaves it unchanged" do
+    it "accepts a frozen non-UTC Time delay" do
       delay = Time.new(2099, 1, 1, 12, 0, 0, "+01:24:30").freeze
 
       @client.produce(@queue_name, to_json_msg({ ts: "frozen" }), delay: delay)
@@ -78,6 +78,13 @@ describe PGMQ::Client::Producer do
       stored_vt = @client.with_connection { |conn| conn.exec("SELECT vt FROM pgmq.q_#{@queue_name}").getvalue(0, 0) }
 
       assert_equal delay, Time.parse(stored_vt)
+    end
+
+    it "leaves a non-UTC Time delay in its offset" do
+      delay = Time.new(2099, 1, 1, 12, 0, 0, "+01:24:30")
+
+      @client.produce(@queue_name, to_json_msg({ ts: "offset" }), delay: delay)
+
       assert_equal 5070, delay.utc_offset
     end
 
@@ -346,7 +353,7 @@ describe PGMQ::Client::Producer do
       assert_equal 2, read_messages.size
     end
 
-    it "accepts a frozen non-UTC Time delay and leaves it unchanged" do
+    it "accepts a frozen non-UTC Time delay" do
       delay = Time.new(2099, 1, 1, 12, 0, 0, "+01:24:30").freeze
 
       @client.produce_batch(@queue_name, [to_json_msg({ id: 1 }), to_json_msg({ id: 2 })], delay: delay)
@@ -354,7 +361,6 @@ describe PGMQ::Client::Producer do
       stored_vt = @client.with_connection { |conn| conn.exec("SELECT vt FROM pgmq.q_#{@queue_name}").getvalue(0, 0) }
 
       assert_equal delay, Time.parse(stored_vt)
-      assert_equal 5070, delay.utc_offset
     end
 
     it "sends batch immediately when timestamp delay is in the past" do

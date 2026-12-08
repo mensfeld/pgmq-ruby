@@ -191,7 +191,7 @@ describe PGMQ::Client::MessageLifecycle do
       assert_operator updated_msg.vt, :>, msg.vt
     end
 
-    it "accepts a frozen non-UTC Time and leaves it unchanged" do
+    it "accepts a frozen non-UTC Time" do
       skip "PGMQ v1.11.0+ required for timestamp support" unless pgmq_supports_set_vt_timestamp?
 
       @client.produce(@queue_name, to_json_msg({ test: "vt_frozen" }))
@@ -201,6 +201,17 @@ describe PGMQ::Client::MessageLifecycle do
       updated_msg = @client.set_vt(@queue_name, msg.msg_id, vt: vt)
 
       assert_equal vt, Time.parse(updated_msg.vt)
+    end
+
+    it "leaves a non-UTC Time in its offset" do
+      skip "PGMQ v1.11.0+ required for timestamp support" unless pgmq_supports_set_vt_timestamp?
+
+      @client.produce(@queue_name, to_json_msg({ test: "vt_offset" }))
+      msg = @client.read(@queue_name, vt: 5)
+      vt = Time.new(2099, 1, 1, 12, 0, 0, "+01:24:30")
+
+      @client.set_vt(@queue_name, msg.msg_id, vt: vt)
+
       assert_equal 5070, vt.utc_offset
     end
 
@@ -255,7 +266,7 @@ describe PGMQ::Client::MessageLifecycle do
       end
     end
 
-    it "accepts a frozen non-UTC Time and leaves it unchanged" do
+    it "accepts a frozen non-UTC Time" do
       skip "PGMQ v1.11.0+ required for timestamp support" unless pgmq_supports_set_vt_timestamp?
 
       @client.produce_batch(@queue_name, [to_json_msg({ a: 1 }), to_json_msg({ b: 2 })])
@@ -265,6 +276,17 @@ describe PGMQ::Client::MessageLifecycle do
       updated_messages = @client.set_vt_batch(@queue_name, messages.map(&:msg_id), vt: vt)
 
       assert_equal [vt, vt], updated_messages.map { |m| Time.parse(m.vt) }
+    end
+
+    it "leaves a non-UTC Time in its offset" do
+      skip "PGMQ v1.11.0+ required for timestamp support" unless pgmq_supports_set_vt_timestamp?
+
+      @client.produce(@queue_name, to_json_msg({ a: 1 }))
+      messages = @client.read_batch(@queue_name, vt: 5, qty: 1)
+      vt = Time.new(2099, 1, 1, 12, 0, 0, "+01:24:30")
+
+      @client.set_vt_batch(@queue_name, messages.map(&:msg_id), vt: vt)
+
       assert_equal 5070, vt.utc_offset
     end
 
@@ -351,7 +373,7 @@ describe PGMQ::Client::MessageLifecycle do
       end
     end
 
-    it "accepts a frozen non-UTC Time and leaves it unchanged" do
+    it "accepts a frozen non-UTC Time" do
       skip "PGMQ v1.11.0+ required for timestamp support" unless pgmq_supports_set_vt_timestamp?
 
       @client.produce(@queue_name, to_json_msg({ a: 1 }))
@@ -363,7 +385,6 @@ describe PGMQ::Client::MessageLifecycle do
       result = @client.set_vt_multi({ @queue_name => [msg1.msg_id], @queue2 => [msg2.msg_id] }, vt: vt)
 
       assert_equal [vt, vt], result.values.flatten.map { |m| Time.parse(m.vt) }
-      assert_equal 5070, vt.utc_offset
     end
 
     it "returns empty hash for empty input" do
