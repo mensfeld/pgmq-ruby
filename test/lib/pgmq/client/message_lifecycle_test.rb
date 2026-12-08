@@ -196,12 +196,24 @@ describe PGMQ::Client::MessageLifecycle do
 
       @client.produce(@queue_name, to_json_msg({ test: "vt_frozen" }))
       msg = @client.read(@queue_name, vt: 5)
-      vt = Time.new(2099, 1, 1, 12, 0, 0, "+02:00").freeze
+      vt = Time.new(2099, 1, 1, 12, 0, 0, "+01:24:30").freeze
 
       updated_msg = @client.set_vt(@queue_name, msg.msg_id, vt: vt)
 
       assert_equal vt, Time.parse(updated_msg.vt)
-      assert_equal 7200, vt.utc_offset
+      assert_equal 5070, vt.utc_offset
+    end
+
+    it "accepts a frozen UTC Time" do
+      skip "PGMQ v1.11.0+ required for timestamp support" unless pgmq_supports_set_vt_timestamp?
+
+      @client.produce(@queue_name, to_json_msg({ test: "vt_utc" }))
+      msg = @client.read(@queue_name, vt: 5)
+      vt = Time.utc(2099, 1, 1, 12, 0, 0).freeze
+
+      updated_msg = @client.set_vt(@queue_name, msg.msg_id, vt: vt)
+
+      assert_equal vt, Time.parse(updated_msg.vt)
     end
 
     it "returns nil for non-existent message" do
@@ -248,12 +260,12 @@ describe PGMQ::Client::MessageLifecycle do
 
       @client.produce_batch(@queue_name, [to_json_msg({ a: 1 }), to_json_msg({ b: 2 })])
       messages = @client.read_batch(@queue_name, vt: 5, qty: 2)
-      vt = Time.new(2099, 1, 1, 12, 0, 0, "+02:00").freeze
+      vt = Time.new(2099, 1, 1, 12, 0, 0, "+01:24:30").freeze
 
       updated_messages = @client.set_vt_batch(@queue_name, messages.map(&:msg_id), vt: vt)
 
       assert_equal [vt, vt], updated_messages.map { |m| Time.parse(m.vt) }
-      assert_equal 7200, vt.utc_offset
+      assert_equal 5070, vt.utc_offset
     end
 
     it "handles empty array" do
@@ -346,12 +358,12 @@ describe PGMQ::Client::MessageLifecycle do
       @client.produce(@queue2, to_json_msg({ b: 1 }))
       msg1 = @client.read(@queue_name, vt: 5)
       msg2 = @client.read(@queue2, vt: 5)
-      vt = Time.new(2099, 1, 1, 12, 0, 0, "+02:00").freeze
+      vt = Time.new(2099, 1, 1, 12, 0, 0, "+01:24:30").freeze
 
       result = @client.set_vt_multi({ @queue_name => [msg1.msg_id], @queue2 => [msg2.msg_id] }, vt: vt)
 
       assert_equal [vt, vt], result.values.flatten.map { |m| Time.parse(m.vt) }
-      assert_equal 7200, vt.utc_offset
+      assert_equal 5070, vt.utc_offset
     end
 
     it "returns empty hash for empty input" do

@@ -252,7 +252,7 @@ module PGMQ
           if vt.is_a?(Time)
             conn.exec_params(
               "SELECT * FROM pgmq.set_vt($1::text, $2::bigint, $3::timestamptz)",
-              [queue_name, msg_id, vt.getutc.iso8601(6)]
+              [queue_name, msg_id, utc_iso8601(vt)]
             )
           else
             conn.exec_params(
@@ -294,7 +294,7 @@ module PGMQ
           if vt.is_a?(Time)
             conn.exec_params(
               "SELECT * FROM pgmq.set_vt($1::text, $2::bigint[], $3::timestamptz)",
-              [queue_name, encoded_array, vt.getutc.iso8601(6)]
+              [queue_name, encoded_array, utc_iso8601(vt)]
             )
           else
             conn.exec_params(

@@ -220,8 +220,19 @@ module PGMQ
       else
         return delay_argument(delay.is_a?(Integer) ? delay.to_i : delay.to_f, index) if delay.is_a?(Numeric)
 
-        ["$#{index}::timestamptz", delay.to_time.getutc.iso8601(6)]
+        ["$#{index}::timestamptz", utc_iso8601(delay.to_time)]
       end
+    end
+
+    # Formats a Time as an ISO 8601 UTC timestamp for a +timestamptz+ bind, without changing the given Time
+    #
+    # +iso8601+ in the Time's own offset would drop the seconds of an offset such as +01:24:30, so a non-UTC Time is
+    # converted on a copy. A UTC Time is formatted as it is, which saves the copy.
+    #
+    # @param time [Time] the time to format
+    # @return [String] the time in UTC with microseconds
+    def utc_iso8601(time)
+      (time.utc? ? time : time.getutc).iso8601(6)
     end
   end
 end
