@@ -261,7 +261,7 @@ Located in `test/support/database_helpers.rb`:
 ## CI/CD
 
 GitHub Actions workflows in `.github/workflows/`:
-- **ci.yml** - Runs minitest on Ruby 3.3, 3.4, 4.0 and 4.1.0-preview1 (preview allowed to fail) against PostgreSQL 15-18
+- **ci.yml** - Runs minitest (`bundle exec rake test`) and the integration specs (`bin/integrations`) on Ruby 3.3, 3.4, 4.0 and 4.1.0-preview1 (preview allowed to fail) against PostgreSQL 15-18, plus `yard-lint`, `rubocop` and `lostconf` jobs
 - **push.yml** - Additional checks on push
 
 ## Dependencies
