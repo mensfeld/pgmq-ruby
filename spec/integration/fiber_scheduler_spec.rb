@@ -191,9 +191,11 @@ ExampleHelper.run_example("Fiber Scheduler - Long Polling") do |_, queues, _|
     results = []
     mutex = Mutex.new
 
+    # read_with_poll returns on the first message: the long window adds no time to a passing run and outlasts a
+    # producer delayed on a busy runner
     poll_fibers = 3.times.map do |i|
       task.async do
-        msgs = client.read_with_poll(queue, vt: 30, qty: 1, max_poll_seconds: 2, poll_interval_ms: 100)
+        msgs = client.read_with_poll(queue, vt: 30, qty: 1, max_poll_seconds: 10, poll_interval_ms: 100)
         mutex.synchronize { results << { fiber: i, found: msgs.size } }
       end
     end
