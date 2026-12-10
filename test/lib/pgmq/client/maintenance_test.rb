@@ -263,7 +263,7 @@ describe PGMQ::Client::Maintenance do
       skip "pg_partman not installed" unless pg_partman_available?(@client)
 
       @client.convert_archive_partitioned(@queue_name,
-        partition_interval: "daily",
+        partition_interval: "1 day",
         retention_interval: "30 days",
         leading_partition: 5)
 
@@ -277,7 +277,17 @@ describe PGMQ::Client::Maintenance do
         result.ntuples.positive? && result[0]["relkind"] == "p"
       end
 
+      config = @client.with_connection do |conn|
+        schema = conn.exec("SELECT extnamespace::regnamespace AS name FROM pg_extension WHERE extname = 'pg_partman'")
+        conn.exec_params(
+          "SELECT partition_interval, retention FROM #{schema[0]["name"]}.part_config WHERE parent_table = $1",
+          ["pgmq.a_#{@queue_name}"]
+        )[0]
+      end
+
       assert is_partitioned
+      assert_equal "1 day", config["partition_interval"]
+      assert_equal "30 days", config["retention"]
     end
 
     it "is idempotent when archive table is already partitioned" do
