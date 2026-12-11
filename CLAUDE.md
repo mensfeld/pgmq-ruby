@@ -262,7 +262,8 @@ Located in `test/support/database_helpers.rb`:
 
 GitHub Actions workflows in `.github/workflows/`:
 - **ci.yml** - Runs minitest (`bundle exec rake test`) and the integration specs (`bin/integrations`) on Ruby 3.3, 3.4, 4.0 and 4.1.0-preview1 (preview allowed to fail) against PostgreSQL 15-18, plus `yard-lint`, `rubocop` and `lostconf` jobs
-- **push.yml** - Additional checks on push
+- **push.yml** - Publishes the gem to RubyGems (`rubygems/release-gem`) when a `v*` tag is pushed; runs only for the `mensfeld` owner in the `deployment` environment
+- **verify-action-pins.yml** - On pull requests that change `.github/workflows/`, checks that every remote action is pinned to a full 40-character commit SHA
 
 ## Dependencies
 
