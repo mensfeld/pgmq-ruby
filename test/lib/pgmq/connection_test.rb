@@ -144,6 +144,30 @@ describe PGMQ::Connection do
     end
   end
 
+  describe "pool close" do
+    it "closes the connections it opened" do
+      connection = PGMQ::Connection.new(@conn_params, pool_size: 1)
+      opened = connection.with_connection { |conn| conn }
+
+      connection.close
+
+      assert_predicate opened, :finished?
+    end
+
+    it "leaves a callable's connection open" do
+      shared = PG.connect(@conn_params)
+      connection = PGMQ::Connection.new(-> { shared }, pool_size: 1)
+      connection.with_connection { |conn| conn.exec("SELECT 1") }
+
+      connection.close
+
+      refute_predicate shared, :finished?, "close must not close a connection the callable owns"
+      assert_equal "1", shared.exec("SELECT 1").getvalue(0, 0)
+    ensure
+      shared.close unless shared.nil? || shared.finished?
+    end
+  end
+
   describe "pool reload" do
     it "keeps the pool usable (unlike close)" do
       connection = PGMQ::Connection.new(@conn_params, pool_size: 2)
@@ -183,6 +207,48 @@ describe PGMQ::Connection do
 
       assert_predicate dropped, :finished?, "reload should close the connection it evicted"
       connection.close
+    end
+
+    it "leaves a callable's connection open, and takes it back on the next checkout" do
+      shared = PG.connect(@conn_params)
+      connection = PGMQ::Connection.new(-> { shared }, pool_size: 1)
+      pid_before = connection.with_connection { |conn| conn.exec("SELECT pg_backend_pid()").getvalue(0, 0) }
+
+      connection.reload
+
+      refute_predicate shared, :finished?, "reload must not close a connection the callable owns"
+      pid_after = connection.with_connection { |conn| conn.exec("SELECT pg_backend_pid()").getvalue(0, 0) }
+
+      assert_equal pid_before, pid_after
+    ensure
+      connection&.close
+      shared.close unless shared.nil? || shared.finished?
+    end
+
+    it "still refuses a callable's connection that another thread kept checked out through the reload" do
+      shared = PG.connect(@conn_params)
+      connection = PGMQ::Connection.new(-> { shared }, pool_size: 2)
+      checked_out = Queue.new
+      release = Queue.new
+      holder = Thread.new do
+        connection.with_connection do |_conn|
+          checked_out << :held
+          release.pop(timeout: 10)
+        end
+      end
+      checked_out.pop(timeout: 10)
+
+      connection.reload
+
+      error = assert_raises(PGMQ::Errors::ConfigurationError) do
+        connection.with_connection { |conn| conn.exec("SELECT 1") }
+      end
+      assert_match(/same PG::Connection object/, error.message)
+    ensure
+      release&.push(:done)
+      holder&.join(10)
+      connection&.close
+      shared.close unless shared.nil? || shared.finished?
     end
 
     it "reports full availability again after reload" do

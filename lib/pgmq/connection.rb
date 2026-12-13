@@ -99,6 +99,46 @@ module PGMQ
       end
     end
 
+    class << self
+      # Registers a connection manager, so a forked child finds the connections it inherited
+      #
+      # @api private
+      # @param connection [PGMQ::Connection]
+      # @return [void]
+      def track(connection)
+        @instances[connection] = true
+      end
+
+      # Runs in every forked child before it runs any code of its own. Each connection manager drops the connections
+      # it inherited, without closing them: the child shares their sockets with the parent, and a close there (or the
+      # garbage collector's) would end the parent's sessions. The child's next checkout opens a connection of its own.
+      #
+      # @api private
+      # @return [void]
+      def after_fork
+        @instances.keys.each { |connection| connection.__send__(:discard_inherited_connections) }
+      end
+    end
+
+    # Every connection manager, held weakly so the registry keeps none of them alive. No lock: each WeakMap call is one
+    # C call under the GVL, and {.after_fork} runs where a lock cannot be taken (a fork from a trap handler)
+    @instances = ObjectSpace::WeakMap.new
+
+    # Runs {.after_fork} in the child of every fork (Kernel#fork, Process.fork, IO.popen("-")), the way connection_pool
+    # hooks its own
+    module ForkTracker
+      # @return [Integer, nil] the child's pid in the parent, 0 in the child
+      def _fork
+        pid = super
+        PGMQ::Connection.after_fork if pid.zero?
+        pid
+      end
+    end
+
+    private_constant :ForkTracker
+
+    Process.singleton_class.prepend(ForkTracker) if Process.respond_to?(:_fork)
+
     # Initialize class-level defaults (empty frozen arrays, users replace them at boot via the setters)
     @reconnectable_error_patterns = [].freeze
     @reconnectable_error_classes = [].freeze
@@ -128,12 +168,18 @@ module PGMQ
       # A callable hands us connections it may share with its owner (e.g. ActiveRecord's raw connection), so we never
       # reset or close them after a failure; only connections we open ourselves are reset.
       @owns_connections = !conn_params.respond_to?(:call)
+      # Every PG::Connection the pool has opened or been handed, held weakly: a callable must not return one twice, and
+      # a forked child detaches each from the socket it shares with the parent
+      @connections = ObjectSpace::WeakMap.new
+      @connections_mutex = Mutex.new
+      @closed = false
       @pool = create_pool
       # Fiber-local key (Thread#[] is fiber-local) marking that the current fiber holds an outermost checkout, the
       # same scope as the pool's own re-entrant checkout
       @checkout_key = :"pgmq_checkout_#{object_id}"
       # Fiber-local key holding the first run's error while the outermost checkout runs its block again
       @first_error_key = :"pgmq_first_error_#{object_id}"
+      Connection.track(self)
     end
 
     # Executes a block with a connection from the pool
@@ -236,14 +282,19 @@ module PGMQ
       Thread.current[@first_error_key]
     end
 
-    # Closes all connections in the pool
+    # Closes all connections in the pool. Connections from a callable are only let go, not closed: they belong to the
+    # callable.
+    #
     # @return [void]
     def close
-      @pool.shutdown { |conn| conn.close unless conn.finished? }
+      @closed = true
+      @pool.shutdown { |conn| release(conn) }
     end
 
     # Drops every connection currently in the pool and lets the pool build fresh ones lazily on the next checkout.
-    # Unlike {#close} (which shuts the pool down permanently), the pool stays usable afterwards.
+    # Unlike {#close} (which shuts the pool down permanently), the pool stays usable afterwards. Connections from a
+    # callable are let go without being closed, and the next checkout asks the callable again: a wedged one stays as it
+    # is, and its owner has to discard it.
     #
     # Use this to recover from a connection that libpq still reports as +CONNECTION_OK+ but which is in fact wedged -
     # e.g. after a wall-clock timeout (+Timeout.timeout+) interrupted a query mid-flight, leaving the socket poisoned so
@@ -259,7 +310,9 @@ module PGMQ
     #     raise
     #   end
     def reload
-      @pool.reload { |conn| conn.close unless conn.finished? }
+      # A reload reopens a pool that was shut down, so it is no longer closed
+      @closed = false
+      @pool.reload { |conn| release(conn) }
     end
 
     # Returns connection pool statistics
@@ -345,8 +398,13 @@ module PGMQ
     #
     # @yield [PG::Connection] the outer checkout's connection
     # @return [Object] result of the block
-    # @raise [PGMQ::Errors::ConnectionError] if the block raises any `PG::Error` (the original is in `#cause`)
+    # @raise [PGMQ::Errors::ConnectionError] if the block raises any `PG::Error` (the original is in `#cause`), or the
+    #   outer checkout was the parent's, inherited across a fork
     def with_nested_connection
+      if Thread.current[@checkout_key] == :forked
+        raise PGMQ::Errors::ConnectionError, "Database connection error: the connection was inherited across a fork"
+      end
+
       @pool.with { |conn| yield conn }
     rescue PG::Error => e
       # Mark the first loss for the outermost checkout, which keeps it as the first run's error when it runs again
@@ -417,37 +475,86 @@ module PGMQ
     end
 
     # Creates the connection pool
+    #
+    # connection_pool's own after-fork hook is off: in the child it closes every pooled connection, and libpq's goodbye
+    # on the socket the child shares with the parent ends the parent's session. {.after_fork} drops them silently.
+    #
     # @return [ConnectionPool]
     def create_pool
       params = @conn_params
-      seen_connections = ObjectSpace::WeakKeyMap.new
-      seen_mutex = Mutex.new
 
-      ConnectionPool.new(size: @pool_size, timeout: @pool_timeout) do
+      ConnectionPool.new(size: @pool_size, timeout: @pool_timeout, auto_reload_after_fork: false) do
         conn = create_connection(params)
-
-        # Detect shared connections: if a callable returns the same PG::Connection object to multiple pool slots,
-        # concurrent use will corrupt libpq state (nil results, segfaults, wrong data). Fail fast with a clear message.
-        if conn.is_a?(PG::Connection)
-          seen_mutex.synchronize do
-            if seen_connections.key?(conn)
-              raise PGMQ::Errors::ConfigurationError,
-                "Connection callable returned the same PG::Connection object " \
-                "(object_id: #{conn.object_id}) to multiple pool slots. " \
-                "PG::Connection is NOT thread-safe - concurrent use causes nil results, " \
-                "segfaults, and data corruption. Ensure your callable returns a unique " \
-                "PG::Connection instance on each invocation (for example, by calling " \
-                "PG.connect inside the callable)."
-            end
-
-            seen_connections[conn] = true
-          end
-        end
-
+        track_connection(conn) if conn.is_a?(PG::Connection)
         conn
       end
     rescue => e
       raise PGMQ::Errors::ConnectionError, "Failed to create connection pool: #{e.message}"
+    end
+
+    # Records a connection the pool is about to hand out
+    #
+    # A callable that returns the same PG::Connection object to two pool slots would have them use it concurrently,
+    # which corrupts libpq state (nil results, segfaults, wrong data), so that fails fast with a clear message.
+    #
+    # @param conn [PG::Connection]
+    # @return [void]
+    # @raise [PGMQ::Errors::ConfigurationError] if the pool has already handed out this object
+    def track_connection(conn)
+      @connections_mutex.synchronize do
+        if @connections.key?(conn)
+          raise PGMQ::Errors::ConfigurationError,
+            "Connection callable returned the same PG::Connection object " \
+            "(object_id: #{conn.object_id}) to multiple pool slots. " \
+            "PG::Connection is NOT thread-safe - concurrent use causes nil results, " \
+            "segfaults, and data corruption. Ensure your callable returns a unique " \
+            "PG::Connection instance on each invocation (for example, by calling " \
+            "PG.connect inside the callable)."
+        end
+
+        @connections[conn] = true
+      end
+    end
+
+    # Lets go of a connection the pool drops, closing it only when the pool opened it: a callable's connection belongs
+    # to the callable (ActiveRecord's raw connection, say), which may hand it out again
+    #
+    # @param conn [PG::Connection]
+    # @return [void]
+    def release(conn)
+      @connections_mutex.synchronize { @connections.delete(conn) }
+      conn.close if @owns_connections && !conn.finished?
+    end
+
+    # Drops, in a forked child, every connection inherited from the parent (see {.after_fork})
+    #
+    # Each one's socket is pointed at /dev/null first, so whatever later closes it in the child (a call, the garbage
+    # collector at exit) writes nothing to the server. That covers connections other threads had checked out at the
+    # fork too. The child then starts an empty pool, and its first checkout opens (or asks the callable for) a new one.
+    #
+    # @return [void]
+    def discard_inherited_connections
+      @connections.each_key { |conn| detach_socket(conn) }
+      @connections = ObjectSpace::WeakMap.new
+      # A block this fiber was running inside {#with_connection} at the fork held the parent's connection (and its
+      # transaction): a call nested in it must not run on a new session of the child's. Only the forking fiber's key
+      # can be reached here; another fiber suspended inside a checkout is not marked
+      Thread.current[@checkout_key] = :forked if Thread.current[@checkout_key]
+      # A closed pool stays closed
+      @pool = create_pool unless @closed
+    end
+
+    # Points a connection's socket at /dev/null, as ActiveRecord's PostgreSQL adapter does in a forked child
+    #
+    # @param conn [PG::Connection]
+    # @return [void]
+    def detach_socket(conn)
+      return if conn.finished?
+
+      conn.socket_io.reopen(IO::NULL)
+    rescue PG::Error, IOError, SystemCallError
+      # No socket left to detach (a failed reset closes it): nothing of the parent's can be reached through it
+      nil
     end
 
     # Creates a single database connection

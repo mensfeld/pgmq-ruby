@@ -3,6 +3,28 @@
 ## Unreleased
 
 ### Connection Management
+- **[Fix]** A forked child no longer ends its parent's pooled sessions. The pool was built with connection_pool's
+  default `auto_reload_after_fork: true`, so in every forked child connection_pool closed each idle pooled connection,
+  and libpq's goodbye on the socket the child shares with the parent ended the parent's session: the parent's next call
+  on that connection raised `server closed the connection unexpectedly`. A connection from a callable died the same
+  way. The pool now opts out of that hook, and in every forked child
+  `PGMQ::Connection` points the socket of each connection the pool has opened or been handed (connections other threads
+  had checked out at the fork included) at `/dev/null` and starts an empty pool: nothing the child does reaches the
+  parent's sessions, and its first checkout opens a connection of its own or asks the callable again. A PGMQ call the
+  child makes inside a block that was running in `with_connection` when the process forked raises
+  `PGMQ::Errors::ConnectionError` (that block's connection and transaction stayed with the parent; only the forking
+  fiber's block is marked), and a client closed before the fork, and not reopened by `reload`, stays closed in the
+  child. The hook takes no lock, so a fork from a trap handler works (connection_pool's own hook raised `ThreadError`
+  there). `PGMQ::Connection#pool` returns a new pool object in the child: a reference to it kept from before the fork
+  hands out the detached connections. The
+  `connection_pool` requirement moves to `>= 2.4.1`, the first release that lets a pool opt out of its hook.
+- **[Fix]** `PGMQ::Connection#close` and `#reload` (and `PGMQ::Client#close` and `#reload`) no longer close a
+  callable's connections. They belong to the callable (ActiveRecord's raw connection, for example), whose owner was
+  left holding a finished connection. They are now let go, not closed, and after `reload` the next checkout asks the
+  callable again; it may return the same object (before, the same object was refused as shared). Connections the pool
+  opened itself are still closed. A callable that opens a new connection on every call leaves the ones dropped this way
+  to the garbage collector, a connection a `Timeout` left stuck in a query included: `reload` no longer clears a
+  callable's connection, its owner has to.
 - **[Feature]** `PGMQ::Errors::ConnectionError#first_error` and `#attempts` (#233). With `auto_reconnect`, when
   `PGMQ::Connection#with_connection` ran its block again after a lost connection and the re-run failed too, the raised
   error carried only the re-run's error, in its message and `#cause`; the first run's error, the one that tells whether
