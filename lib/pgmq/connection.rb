@@ -284,14 +284,17 @@ module PGMQ
       Thread.current[@first_error_key]
     end
 
-    # Closes all connections in the pool
+    # Closes all connections in the pool. Connections from a callable are only let go, not closed: they belong to the
+    # callable.
+    #
     # @return [void]
     def close
-      @pool.shutdown { |conn| conn.close unless conn.finished? }
+      @pool.shutdown { |conn| release(conn) }
     end
 
     # Drops every connection currently in the pool and lets the pool build fresh ones lazily on the next checkout.
-    # Unlike {#close} (which shuts the pool down permanently), the pool stays usable afterwards.
+    # Unlike {#close} (which shuts the pool down permanently), the pool stays usable afterwards. Connections from a
+    # callable are let go without being closed, and the next checkout asks the callable again.
     #
     # Use this to recover from a connection that libpq still reports as +CONNECTION_OK+ but which is in fact wedged -
     # e.g. after a wall-clock timeout (+Timeout.timeout+) interrupted a query mid-flight, leaving the socket poisoned so
@@ -307,7 +310,7 @@ module PGMQ
     #     raise
     #   end
     def reload
-      @pool.reload { |conn| conn.close unless conn.finished? }
+      @pool.reload { |conn| release(conn) }
     end
 
     # Returns connection pool statistics
@@ -504,6 +507,16 @@ module PGMQ
 
         @connections[conn] = true
       end
+    end
+
+    # Lets go of a connection the pool drops, closing it only when the pool opened it: a callable's connection belongs
+    # to the callable (ActiveRecord's raw connection, say), which may hand it out again
+    #
+    # @param conn [PG::Connection]
+    # @return [void]
+    def release(conn)
+      @connections_mutex.synchronize { @connections.delete(conn) }
+      conn.close if @owns_connections && !conn.finished?
     end
 
     # Drops, in a forked child, every connection inherited from the parent (see {.after_fork})
