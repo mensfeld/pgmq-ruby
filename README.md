@@ -428,8 +428,8 @@ reach the server. A PGMQ call the child makes inside a block that was running in
 transaction stayed with the parent. This covers the fiber that forked; another
 fiber (an `Async` task, say) suspended inside `with_connection` at the fork is
 not marked, so do not keep running its block in the child. In the child, a callable must return a live
-connection (ActiveRecord reconnects after a fork), not the object it returned
-before. A client closed before the fork stays closed in the child.
+connection, not the object it returned before the fork. A client closed before
+the fork (and not reopened by `reload`) stays closed in the child.
 
 The hook runs on every `Kernel#fork`, `Process.fork` and `IO.popen("-")`. It
 does not cover a connection another thread is still opening at the moment of
