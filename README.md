@@ -407,6 +407,30 @@ misconfiguration can't silently disable retries.
 - **Auto-reconnect** - Recovers from lost connections (configurable, extendable)
 - **Health checks** - Verifies connections before use to prevent stale connection errors
 - **Monitoring** - Track pool utilization with `client.stats`
+- **Fork-safe** - A forked child never touches the parent's sessions (see [Forking](#forking))
+
+#### Forking
+
+A client created before a fork (a preforking server such as Puma or Unicorn, a
+job runner that forks workers) keeps working in the parent and in every child.
+A child shares its parent's open sockets, so closing an inherited connection
+there would end the parent's session. In every forked child, PGMQ-Ruby points
+the socket of each connection the pool has opened or been handed (connections
+other threads had checked out included) at `/dev/null`, the way ActiveRecord's
+PostgreSQL adapter does, and empties the pool. Nothing the child does reaches
+the parent's sessions, and its first PGMQ call opens a connection of its own,
+or asks the callable again. You do not need to close the client before forking.
+
+The child must not use a connection it got before the fork: a block that was
+inside `with_connection` when the process forked keeps the inherited
+connection, which no longer reaches the server.
+
+`client.close` and `client.reload` close only the connections the pool opened
+itself. Connections from a callable belong to the callable (ActiveRecord's raw
+connection, for example): they are let go, not closed, and after `reload` the
+next checkout asks the callable again. A callable that opens a new connection
+on every call (`-> { PG.connect(...) }`) leaves the connections dropped this way
+for the garbage collector to close.
 
 
 ## API Reference
