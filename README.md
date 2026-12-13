@@ -407,7 +407,7 @@ misconfiguration can't silently disable retries.
 - **Auto-reconnect** - Recovers from lost connections (configurable, extendable)
 - **Health checks** - Verifies connections before use to prevent stale connection errors
 - **Monitoring** - Track pool utilization with `client.stats`
-- **Fork-safe** - A forked child never touches the parent's sessions (see [Forking](#forking))
+- **Fork-safe** - A forked child does not end the parent's pooled sessions (see [Forking](#forking))
 
 #### Forking
 
@@ -421,16 +421,26 @@ PostgreSQL adapter does, and empties the pool. Nothing the child does reaches
 the parent's sessions, and its first PGMQ call opens a connection of its own,
 or asks the callable again. You do not need to close the client before forking.
 
-The child must not use a connection it got before the fork: a block that was
-inside `with_connection` when the process forked keeps the inherited
-connection, which no longer reaches the server.
+The child must not use a connection it got before the fork: those no longer
+reach the server. A PGMQ call the child makes inside a block that was running in
+`with_connection` (or `client.transaction`) when the process forked raises
+`PGMQ::Errors::ConnectionError`, since that block's connection and its
+transaction stayed with the parent. In the child, a callable must return a live
+connection (ActiveRecord reconnects after a fork), not the object it returned
+before. A client closed before the fork stays closed in the child.
+
+The hook runs on every `Kernel#fork`, `Process.fork` and `IO.popen("-")`. It
+does not cover a connection another thread is still opening at the moment of
+the fork, nor connections you hold outside the pool.
 
 `client.close` and `client.reload` close only the connections the pool opened
 itself. Connections from a callable belong to the callable (ActiveRecord's raw
 connection, for example): they are let go, not closed, and after `reload` the
 next checkout asks the callable again. A callable that opens a new connection
 on every call (`-> { PG.connect(...) }`) leaves the connections dropped this way
-for the garbage collector to close.
+for the garbage collector to close. That includes one a `Timeout` left stuck in
+a query, which keeps running on the server until then: `reload` cannot clear a
+callable's connection, so discard it through its owner.
 
 
 ## API Reference

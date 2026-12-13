@@ -10,14 +10,18 @@
   (ActiveRecord's raw connection, say) died the same way. The pool now opts out of that hook, and in every forked child
   `PGMQ::Connection` points the socket of each connection the pool has opened or been handed (connections other threads
   had checked out at the fork included) at `/dev/null` and starts an empty pool: nothing the child does reaches the
-  parent's sessions, and its first checkout opens a connection of its own or asks the callable again. The
+  parent's sessions, and its first checkout opens a connection of its own or asks the callable again. A PGMQ call the
+  child makes inside a block that was running in `with_connection` when the process forked raises
+  `PGMQ::Errors::ConnectionError` (that block's connection and transaction stayed with the parent), and a client closed
+  before the fork stays closed in the child. The hook takes no lock, so a fork from a trap handler works. The
   `connection_pool` requirement moves to `>= 2.4.1`, the first release that lets a pool opt out of its hook.
 - **[Fix]** `PGMQ::Connection#close` and `#reload` (and `PGMQ::Client#close` and `#reload`) no longer close a
   callable's connections. They belong to the callable, such as ActiveRecord's raw connection, which kept a finished
   connection and failed its next query. They are now let go, not closed, and after `reload` the next checkout asks the
   callable again; it may return the same object (before, the same object was refused as shared). Connections the pool
   opened itself are still closed. A callable that opens a new connection on every call leaves the ones dropped this way
-  to the garbage collector.
+  to the garbage collector, a connection a `Timeout` left stuck in a query included: `reload` no longer clears a
+  callable's connection, its owner has to.
 - **[Feature]** `PGMQ::Errors::ConnectionError#first_error` and `#attempts` (#233). With `auto_reconnect`, when
   `PGMQ::Connection#with_connection` ran its block again after a lost connection and the re-run failed too, the raised
   error carried only the re-run's error, in its message and `#cause`; the first run's error, the one that tells whether

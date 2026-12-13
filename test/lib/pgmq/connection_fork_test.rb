@@ -88,9 +88,84 @@ describe "PGMQ::Connection across a fork" do
 
     it "skips a connection whose socket cannot be read" do
       broken = @connection.with_connection { |conn| conn }
-      broken.stubs(:socket_io).raises(PG::ConnectionBad, "PQsocket() can't get socket descriptor")
+      broken.expects(:socket_io).raises(PG::ConnectionBad, "PQsocket() can't get socket descriptor")
 
-      assert_equal "ok", in_child { :ok }
+      # What the hook does in a child, run here, so the rescue is seen by coverage (a child's is not)
+      @connection.__send__(:discard_inherited_connections)
+
+      refute_same broken, @connection.with_connection { |conn| conn }
+    ensure
+      broken&.close
+    end
+
+    it "keeps the parent's sessions through many forks, and a grandchild keeps the child's" do
+      held = @connection.with_connection { |conn| conn }
+      pid_before = backend_pid(held)
+
+      3.times { in_child { held.close } }
+
+      assert_equal pid_before, backend_pid(held)
+
+      child_ok = in_child do
+        own = @connection.with_connection { |conn| conn }
+        own_pid = backend_pid(own)
+        in_child { own.close }
+        backend_pid(own) == own_pid
+      end
+
+      assert_equal "true", child_ok
+      assert_equal pid_before, backend_pid(held)
+    end
+
+    it "refuses a call nested in a block the parent was running when it forked" do
+      parent_pid = nil
+      nested_error = @connection.with_connection do |conn|
+        parent_pid = backend_pid(conn)
+        in_child do
+          @connection.with_connection { |_conn| "ran on a new session" }
+        rescue PGMQ::Errors::ConnectionError => e
+          e.message
+        end
+      end
+
+      assert_match(/inherited across a fork/, nested_error)
+      assert_equal parent_pid, @connection.with_connection { |conn| backend_pid(conn) }
+    end
+
+    it "lets the child of a closed connection manager find it still closed" do
+      held = @connection.with_connection { |conn| conn }
+      @connection.close
+
+      child_error = in_child do
+        @connection.with_connection { |_conn| "reopened" }
+      rescue PGMQ::Errors::ConnectionError => e
+        e.message
+      end
+
+      assert_match(/pool is closed/, child_error)
+      assert_predicate held, :finished?
+    end
+
+    it "runs when a trap handler forks" do
+      parent = Process.pid
+      child = nil
+      previous = Signal.trap("USR2") do
+        child = fork { exit!(0) }
+      rescue Exception # rubocop:disable Lint/RescueException
+        # A child the hook broke would go on running this test as a second copy of the suite
+        exit!(3) unless Process.pid == parent
+        raise
+      end
+      Process.kill("USR2", Process.pid)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10
+      sleep 0.01 until child || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+      refute_nil child, "the trap handler never forked"
+      _, status = Process.wait2(child)
+
+      assert_predicate status, :success?, "child exited #{status.exitstatus}"
+    ensure
+      Signal.trap("USR2", previous || "DEFAULT")
     end
 
     it "gives the child fresh connections of its own" do

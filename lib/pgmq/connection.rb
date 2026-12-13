@@ -106,7 +106,7 @@ module PGMQ
       # @param connection [PGMQ::Connection]
       # @return [void]
       def track(connection)
-        @instances_mutex.synchronize { @instances[connection] = true }
+        @instances[connection] = true
       end
 
       # Runs in every forked child before it runs any code of its own. Each connection manager drops the connections
@@ -116,16 +116,13 @@ module PGMQ
       # @api private
       # @return [void]
       def after_fork
-        # Only the forking thread lives on in the child, so the lock is free even if another thread held it at the fork
-        @instances_mutex.synchronize { @instances.keys }.each do |connection|
-          connection.__send__(:discard_inherited_connections)
-        end
+        @instances.keys.each { |connection| connection.__send__(:discard_inherited_connections) }
       end
     end
 
-    # Every connection manager, held weakly so the registry keeps none of them alive
+    # Every connection manager, held weakly so the registry keeps none of them alive. No lock: each WeakMap call is one
+    # C call under the GVL, and {.after_fork} runs where a lock cannot be taken (a fork from a trap handler)
     @instances = ObjectSpace::WeakMap.new
-    @instances_mutex = Mutex.new
 
     # Runs {.after_fork} in the child of every fork (Kernel#fork, Process.fork, IO.popen("-")), the way connection_pool
     # hooks its own
@@ -175,6 +172,7 @@ module PGMQ
       # a forked child detaches each from the socket it shares with the parent
       @connections = ObjectSpace::WeakMap.new
       @connections_mutex = Mutex.new
+      @closed = false
       @pool = create_pool
       # Fiber-local key (Thread#[] is fiber-local) marking that the current fiber holds an outermost checkout, the
       # same scope as the pool's own re-entrant checkout
@@ -289,12 +287,14 @@ module PGMQ
     #
     # @return [void]
     def close
+      @closed = true
       @pool.shutdown { |conn| release(conn) }
     end
 
     # Drops every connection currently in the pool and lets the pool build fresh ones lazily on the next checkout.
     # Unlike {#close} (which shuts the pool down permanently), the pool stays usable afterwards. Connections from a
-    # callable are let go without being closed, and the next checkout asks the callable again.
+    # callable are let go without being closed, and the next checkout asks the callable again: a wedged one stays as it
+    # is, and its owner has to discard it.
     #
     # Use this to recover from a connection that libpq still reports as +CONNECTION_OK+ but which is in fact wedged -
     # e.g. after a wall-clock timeout (+Timeout.timeout+) interrupted a query mid-flight, leaving the socket poisoned so
@@ -396,8 +396,13 @@ module PGMQ
     #
     # @yield [PG::Connection] the outer checkout's connection
     # @return [Object] result of the block
-    # @raise [PGMQ::Errors::ConnectionError] if the block raises any `PG::Error` (the original is in `#cause`)
+    # @raise [PGMQ::Errors::ConnectionError] if the block raises any `PG::Error` (the original is in `#cause`), or the
+    #   outer checkout was the parent's, inherited across a fork
     def with_nested_connection
+      if Thread.current[@checkout_key] == :forked
+        raise PGMQ::Errors::ConnectionError, "Database connection error: the connection was inherited across a fork"
+      end
+
       @pool.with { |conn| yield conn }
     rescue PG::Error => e
       # Mark the first loss for the outermost checkout, which keeps it as the first run's error when it runs again
@@ -529,7 +534,11 @@ module PGMQ
     def discard_inherited_connections
       @connections.each_key { |conn| detach_socket(conn) }
       @connections = ObjectSpace::WeakMap.new
-      @pool = create_pool
+      # A block this fiber was running inside {#with_connection} at the fork held the parent's connection (and its
+      # transaction): a call nested in it must not run on a new session of the child's
+      Thread.current[@checkout_key] = :forked if Thread.current[@checkout_key]
+      # A closed pool stays closed
+      @pool = create_pool unless @closed
     end
 
     # Points a connection's socket at /dev/null, as ActiveRecord's PostgreSQL adapter does in a forked child
