@@ -8,6 +8,23 @@ module DatabaseHelpers
     PGMQ::Client.new(TEST_DB_PARAMS.merge(options))
   end
 
+  # Creates a client on a second database that has PGMQ but not pg_partman
+  def create_no_partman_client
+    admin = create_test_client
+    begin
+      exists = admin.with_connection do |conn|
+        conn.exec_params("SELECT 1 FROM pg_database WHERE datname = $1", [NO_PARTMAN_DB_NAME]).ntuples.positive?
+      end
+      admin.with_connection { |conn| conn.exec("CREATE DATABASE #{NO_PARTMAN_DB_NAME}") } unless exists
+    ensure
+      admin.close
+    end
+
+    client = create_test_client(dbname: NO_PARTMAN_DB_NAME)
+    client.with_connection { |conn| conn.exec("CREATE EXTENSION IF NOT EXISTS pgmq CASCADE") }
+    client
+  end
+
   # Generates a unique test queue name
   def unique_queue_name(suffix = nil)
     name = "test_queue_#{SecureRandom.hex(4)}"

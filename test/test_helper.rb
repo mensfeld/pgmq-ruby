@@ -49,6 +49,9 @@ TEST_DB_PARAMS = {
   password: ENV.fetch("PG_PASSWORD", "postgres")
 }.freeze
 
+# Extensions are per database, so tests that need PGMQ without pg_partman run against this second database
+NO_PARTMAN_DB_NAME = "#{TEST_DB_PARAMS[:dbname]}_no_partman"
+
 # Helper to convert Ruby objects to JSON strings (user responsibility in real apps)
 module JSONHelpers
   def to_json_msg(obj)
