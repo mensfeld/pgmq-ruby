@@ -146,6 +146,21 @@ describe "PGMQ::Connection across a fork" do
       assert_predicate held, :finished?
     end
 
+    it "gives the child a pool of its own when a reload reopened a closed one" do
+      # Without auto_reconnect, a detached connection handed out in the child fails its first call instead of being reset
+      connection = PGMQ::Connection.new(TEST_DB_PARAMS, pool_size: 1, auto_reconnect: false)
+      connection.close
+      connection.reload
+      parent_pid = connection.with_connection { |conn| backend_pid(conn) }
+
+      child_pid = in_child { connection.with_connection { |conn| backend_pid(conn) } }
+
+      refute_equal parent_pid, child_pid
+      assert_equal parent_pid, connection.with_connection { |conn| backend_pid(conn) }
+    ensure
+      connection&.close
+    end
+
     it "runs when a trap handler forks" do
       parent = Process.pid
       child = nil

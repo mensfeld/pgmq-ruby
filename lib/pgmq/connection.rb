@@ -310,6 +310,8 @@ module PGMQ
     #     raise
     #   end
     def reload
+      # A reload reopens a pool that was shut down, so it is no longer closed
+      @closed = false
       @pool.reload { |conn| release(conn) }
     end
 
@@ -535,7 +537,8 @@ module PGMQ
       @connections.each_key { |conn| detach_socket(conn) }
       @connections = ObjectSpace::WeakMap.new
       # A block this fiber was running inside {#with_connection} at the fork held the parent's connection (and its
-      # transaction): a call nested in it must not run on a new session of the child's
+      # transaction): a call nested in it must not run on a new session of the child's. Only the forking fiber's key
+      # can be reached here; another fiber suspended inside a checkout is not marked
       Thread.current[@checkout_key] = :forked if Thread.current[@checkout_key]
       # A closed pool stays closed
       @pool = create_pool unless @closed
