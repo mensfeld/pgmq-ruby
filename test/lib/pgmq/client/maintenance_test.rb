@@ -227,14 +227,26 @@ describe PGMQ::Client::Maintenance do
       assert_nil result
     end
 
-    it "raises ConnectionError when archive table exists but pg_partman is not installed" do
-      skip "pg_partman is installed" if pg_partman_available?(@client)
+    describe "without pg_partman" do
+      before do
+        @no_partman_client = create_no_partman_client
+        @no_partman_client.create(@queue_name)
+      end
 
-      msg_id = @client.produce(@queue_name, to_json_msg({ x: 1 }))
-      @client.archive(@queue_name, msg_id)
+      after do
+        @no_partman_client.drop_queue(@queue_name)
+        @no_partman_client.close
+      end
 
-      assert_raises(PGMQ::Errors::ConnectionError) do
-        @client.convert_archive_partitioned(@queue_name)
+      it "raises ConnectionError when archive table exists but pg_partman is not installed" do
+        refute pg_partman_available?(@no_partman_client)
+
+        msg_id = @no_partman_client.produce(@queue_name, to_json_msg({ x: 1 }))
+        @no_partman_client.archive(@queue_name, msg_id)
+
+        assert_raises(PGMQ::Errors::ConnectionError) do
+          @no_partman_client.convert_archive_partitioned(@queue_name)
+        end
       end
     end
 
