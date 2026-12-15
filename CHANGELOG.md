@@ -53,6 +53,10 @@
   `produce_batch` and `produce_batch_topic`, is no longer converted to UTC in place: the caller's `Time` keeps its
   offset, and a frozen non-UTC `Time` no longer raises (`FrozenError`, or `PGMQ::Errors::ConnectionError` from
   `set_vt_multi` and inside `transaction`).
+- **[Fix]** `read_multi` and `read_multi_with_poll` with a `limit:` no longer read messages they do not return.
+  When the queues held more messages than the limit and `qty:` was above 1, the messages past the limit were read
+  anyway: hidden for `vt` and with `read_ct` raised, without ever reaching the caller. Now only the returned
+  messages are read.
 
 ### Documentation
 - **[Fix]** The YARD of `PGMQ::Client#transaction` did not say that with `auto_reconnect` (the default) a lost
