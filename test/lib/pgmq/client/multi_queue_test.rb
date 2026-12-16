@@ -20,6 +20,16 @@ describe PGMQ::Client::MultiQueue do
     @client.close
   end
 
+  # msg_ids of the messages of a queue a read has touched: a read raises read_ct and hides the message behind
+  # vt, so either flag proves the message was read
+  def read_msg_ids(queue_name)
+    @client.with_connection do |conn|
+      conn.exec(
+        "SELECT msg_id FROM pgmq.q_#{queue_name} WHERE read_ct > 0 OR vt > clock_timestamp() ORDER BY msg_id"
+      )
+    end.map { |row| row["msg_id"] }
+  end
+
   describe "single connection, single query" do
     it "reads from multiple queues in one query" do
       # Send to different queues
@@ -41,15 +51,6 @@ describe PGMQ::Client::MultiQueue do
       assert_equal 1, messages.size
       assert_equal @queue1, messages.first.queue_name
       assert_equal "test", JSON.parse(messages.first.message)["data"]
-    end
-
-    it "respects limit parameter" do
-      5.times { @client.produce(@queue1, to_json_msg({ n: 1 })) }
-      5.times { @client.produce(@queue2, to_json_msg({ n: 2 })) }
-
-      messages = @client.read_multi([@queue1, @queue2], vt: 30, qty: 5, limit: 3)
-
-      assert_equal 3, messages.size
     end
 
     it "respects qty per queue" do
@@ -81,6 +82,109 @@ describe PGMQ::Client::MultiQueue do
 
       assert_equal 1, messages.size
       assert_equal @queue2, messages.first.queue_name
+    end
+
+    it "reads with a single query when the limit cannot cut a read" do
+      conn = mock
+      @client.stubs(:with_connection).yields(conn).returns([])
+      conn.expects(:exec).once.returns([])
+
+      @client.read_multi([@queue1, @queue2, @queue3], vt: 30, qty: 2, limit: 10)
+      @client.unstub(:with_connection)
+    end
+
+    it "reads with a single query when each queue reads at most one message" do
+      conn = mock
+      @client.stubs(:with_connection).yields(conn).returns([])
+      conn.expects(:exec).once.returns([])
+
+      @client.read_multi([@queue1, @queue2, @queue3], vt: 30, qty: 1, limit: 1)
+      @client.unstub(:with_connection)
+    end
+  end
+
+  describe "limit exactness" do
+    it "respects limit parameter" do
+      5.times { @client.produce(@queue1, to_json_msg({ n: 1 })) }
+      5.times { @client.produce(@queue2, to_json_msg({ n: 2 })) }
+
+      messages = @client.read_multi([@queue1, @queue2], vt: 30, qty: 5, limit: 3)
+
+      assert_equal 3, messages.size
+      assert_equal %w[1 2 3], read_msg_ids(@queue1)
+      assert_empty read_msg_ids(@queue2)
+    end
+
+    it "does not read past the limit from one queue" do
+      @client.produce(@queue1, to_json_msg({ n: 1 }))
+      10.times { |i| @client.produce(@queue2, to_json_msg({ n: i })) }
+
+      messages = @client.read_multi([@queue1, @queue2], vt: 30, qty: 5, limit: 3)
+
+      assert_equal [[@queue1, "1"], [@queue2, "1"], [@queue2, "2"]], messages.map { |m| [m.queue_name, m.msg_id] }
+      assert_equal %w[1 2], read_msg_ids(@queue2)
+    end
+
+    it "does not read past the limit across queues" do
+      2.times { @client.produce(@queue1, to_json_msg({ n: 1 })) }
+      10.times { |i| @client.produce(@queue2, to_json_msg({ n: i })) }
+
+      messages = @client.read_multi([@queue1, @queue2], vt: 30, qty: 5, limit: 5)
+
+      assert_equal 5, messages.size
+      assert_equal %w[1 2], read_msg_ids(@queue1)
+      assert_equal %w[1 2 3], read_msg_ids(@queue2)
+    end
+
+    it "stops reading queues once the limit is reached" do
+      5.times { @client.produce(@queue1, to_json_msg({ n: 1 })) }
+      2.times { @client.produce(@queue2, to_json_msg({ n: 2 })) }
+
+      messages = @client.read_multi([@queue1, @queue2, @queue3], vt: 30, qty: 5, limit: 3)
+
+      assert_equal 3, messages.size
+      assert(messages.all? { |m| m.queue_name == @queue1 })
+      assert_empty read_msg_ids(@queue2)
+    end
+
+    it "queries no further queue once the limit is reached" do
+      conn = mock
+      result = stub(ntuples: 3)
+      result.stubs(:each)
+      @client.stubs(:with_connection).yields(conn).returns([])
+      conn.stubs(:transaction_status).returns(PG::PQTRANS_INTRANS)
+      conn.expects(:exec).once.returns(result)
+
+      @client.read_multi([@queue1, @queue2, @queue3], vt: 30, qty: 5, limit: 3)
+      @client.unstub(:with_connection)
+    end
+  end
+
+  describe "transactions" do
+    it "rolls the reads back with the surrounding transaction" do
+      5.times { @client.produce(@queue1, to_json_msg({ n: 1 })) }
+      5.times { @client.produce(@queue2, to_json_msg({ n: 2 })) }
+
+      assert_raises(PGMQ::Errors::ConnectionError) do
+        @client.transaction do |txn|
+          txn.read_multi([@queue1, @queue2], vt: 30, qty: 5, limit: 3)
+          raise "rollback"
+        end
+      end
+
+      assert_empty read_msg_ids(@queue1)
+      assert_empty read_msg_ids(@queue2)
+    end
+
+    it "does not read from earlier queues when a later queue read fails" do
+      @client.produce(@queue1, to_json_msg({ n: 1 }))
+      missing = unique_queue_name("missing")
+
+      assert_raises(PGMQ::Errors::ConnectionError) do
+        @client.read_multi([@queue1, missing], vt: 30, qty: 5, limit: 3)
+      end
+
+      assert_empty read_msg_ids(@queue1)
     end
   end
 
@@ -234,7 +338,10 @@ describe PGMQ::Client::MultiQueue do
         max_poll_seconds: 1
       )
 
-      assert_operator messages.size, :<=, 3
+      assert_equal 3, messages.size
+      assert_equal %w[1 2], read_msg_ids(@queue1)
+      assert_equal %w[1], read_msg_ids(@queue2)
+      assert_empty read_msg_ids(@queue3)
     end
 
     it "validates queue names array" do

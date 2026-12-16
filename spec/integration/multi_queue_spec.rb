@@ -3,7 +3,7 @@
 # Example: Multi-Queue Operations
 #
 # Demonstrates reading from multiple queues efficiently:
-# - read_multi: Single query across multiple queues (UNION ALL)
+# - read_multi: Read from multiple queues, returning only the messages it read
 # - read_multi_with_poll: Long-poll across multiple queues
 # - pop_multi: Atomic read+delete from first available queue
 #
