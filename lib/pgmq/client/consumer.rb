@@ -247,10 +247,8 @@ module PGMQ
       #
       # Unlike `read_grouped` (which drains one group fully before moving to the next), `read_grouped_head` returns at
       # most one message per group - useful for finding groups that may be stuck or building per-group progress
-      # dashboards. An old `enqueued_at` on a returned message means that it was sent long ago, is still in the queue
-      # and was visible at the time of the call. This is a hint, not proof, of a stuck group: a slow worker can still
-      # be processing the message after its visibility timeout. A skipped group is not in the result, so a missing
-      # group can still be blocked.
+      # dashboards. An old `enqueued_at` is a hint of a stuck group, not proof: a slow worker can still be processing
+      # the message after its visibility timeout. A group missing from the result can still be blocked.
       #
       # @param queue_name [String] name of the queue
       # @param vt [Integer] visibility timeout in seconds

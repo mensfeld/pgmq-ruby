@@ -766,7 +766,7 @@ Returns the oldest message of each FIFO group where that message is visible, up 
 
 The call is a normal read: it hides each returned message for `vt` seconds, which blocks its group for all grouped reads, and raises `read_ct`. With `vt: 0` the messages stay visible, but `read_ct` still goes up.
 
-Useful for finding groups that may be stuck or building per-group progress dashboards. An old `enqueued_at` on a returned message means that it was sent long ago, is still in the queue and was visible at the time of the call. This is a hint, not proof, of a stuck group: a slow worker can still be processing the message after its visibility timeout. A group whose oldest message is invisible, for example because a worker or an earlier `read_grouped_head` call read it, is not in the result, so a missing group can still be blocked.
+Useful for finding groups that may be stuck or building per-group progress dashboards. An old `enqueued_at` is a hint of a stuck group, not proof: a slow worker can still be processing the message after its visibility timeout. A group missing from the result can still be blocked.
 
 ```ruby
 # Produce with x-pgmq-group headers
