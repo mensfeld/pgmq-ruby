@@ -762,9 +762,9 @@ messages = client.read_grouped_rr_with_poll("tasks",
 
 ##### Head-of-Group (`read_grouped_head`) - PGMQ v1.11.1+
 
-Returns the oldest visible message from each FIFO group, up to `qty` groups. Groups are identified by the `x-pgmq-group` key in the message **headers**. Messages without that header all share one implicit default group.
+Returns the oldest message of each FIFO group where that message is visible, up to `qty` groups. Groups are identified by the `x-pgmq-group` key in the message **headers**. Messages without that header all share one implicit default group.
 
-Useful for detecting head-of-line stalls or building per-group progress dashboards - one call surfaces the leading edge of every group simultaneously:
+Useful for detecting head-of-line stalls or building per-group progress dashboards - one call surfaces the leading edge of many groups simultaneously:
 
 ```ruby
 # Produce with x-pgmq-group headers

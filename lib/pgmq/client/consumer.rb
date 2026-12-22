@@ -235,13 +235,15 @@ module PGMQ
 
       # Reads one message per FIFO group from the head of each group
       #
-      # Returns exactly one message - the oldest visible message - from each distinct FIFO group, up to qty groups.
+      # Returns exactly one message - the oldest - from each distinct FIFO group where that message is visible, up to
+      # qty groups. A group is skipped while its oldest message is invisible, even if later messages are visible.
+      #
       # Groups are determined by the `x-pgmq-group` key in the message headers (set via the `headers:` param on
       # `produce`). Messages without that header key all land in a single implicit default group, so only one of them is
       # returned per call.
       #
       # Unlike `read_grouped` (which drains one group fully before moving to the next), `read_grouped_head` surfaces
-      # the leading edge of every group in one call - useful for detecting head-of-line stalls or building per-group
+      # the leading edge of many groups in one call - useful for detecting head-of-line stalls or building per-group
       # progress dashboards.
       #
       # @param queue_name [String] name of the queue
