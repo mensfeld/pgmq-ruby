@@ -683,7 +683,7 @@ msg = client.pop("queue_name")
 messages = client.pop_batch("queue_name", 10)
 
 # SQS-style grouped reading (throughput-first: drains oldest group before moving on)
-# Messages grouped by first key in their JSON payload
+# Messages are grouped by the x-pgmq-group header (see "Grouped Reading")
 messages = client.read_grouped("queue_name", vt: 30, qty: 10)
 
 # Throughput-first grouped reading with long-polling
@@ -695,7 +695,7 @@ messages = client.read_grouped_with_poll("queue_name",
 )
 
 # Grouped round-robin reading (fair processing across entities)
-# Messages are grouped by the first key in their JSON payload
+# Messages are grouped by the x-pgmq-group header (see "Grouped Reading")
 messages = client.read_grouped_rr("queue_name", vt: 30, qty: 10)
 
 # Grouped round-robin with long-polling
@@ -706,8 +706,8 @@ messages = client.read_grouped_rr_with_poll("queue_name",
   poll_interval_ms: 100
 )
 
-# Read one message per FIFO group from the head of each group
-# Groups are set via x-pgmq-group header (requires PGMQ v1.11.1+)
+# Read one message per FIFO group from the head of each group (requires PGMQ v1.11.1+)
+# Messages are grouped by the x-pgmq-group header
 client.produce("queue_name", '{"job":"a"}', headers: '{"x-pgmq-group":"tenant_a"}')
 client.produce("queue_name", '{"job":"b"}', headers: '{"x-pgmq-group":"tenant_b"}')
 messages = client.read_grouped_head("queue_name", vt: 30, qty: 10)
@@ -716,7 +716,13 @@ messages = client.read_grouped_head("queue_name", vt: 30, qty: 10)
 
 #### Grouped Reading
 
-PGMQ provides three grouped-reading strategies for processing messages from multiple entities (users, tenants, orders). All three group by the **first key** in the JSON payload (except `read_grouped_head`, which uses the `x-pgmq-group` message header).
+PGMQ provides three grouped-reading strategies for processing messages from multiple entities (users, tenants, orders). All three group by the `x-pgmq-group` key in the message **headers**, never by the payload:
+
+```ruby
+client.produce("tasks", '{"task":"process"}', headers: '{"x-pgmq-group":"user_a"}')
+```
+
+Messages without that header all share one implicit default group. A grouped read skips a group while its oldest message is invisible (for example, read but not yet deleted or archived), so without the header the oldest message blocks all the others while it is being processed, and `read_grouped_rr` returns messages in plain FIFO order.
 
 ##### Throughput-First (`read_grouped` / `read_grouped_with_poll`)
 
@@ -752,12 +758,6 @@ messages = client.read_grouped_rr_with_poll("tasks",
   max_poll_seconds: 5,
   poll_interval_ms: 100
 )
-```
-
-**Message format for payload-based grouping** (used by `read_grouped` and `read_grouped_rr`):
-```ruby
-# user_id is first key - PGMQ uses it as the group identifier
-client.produce("tasks", '{"user_id":"user_a","task":"process"}')
 ```
 
 ##### Head-of-Group (`read_grouped_head`) - PGMQ v1.11.1+

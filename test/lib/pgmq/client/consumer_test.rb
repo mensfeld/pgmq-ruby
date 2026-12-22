@@ -234,6 +234,12 @@ describe PGMQ::Client::Consumer do
     end
   end
 
+  # Groups are determined by the x-pgmq-group key in message headers.
+  # Messages without that header all land in a single implicit default group.
+  def group_header(name)
+    { "x-pgmq-group" => name }.to_json
+  end
+
   describe "#read_grouped" do
     it "returns an empty array for an empty queue" do
       assert_equal [], @client.read_grouped(@queue_name, vt: 30, qty: 5)
@@ -297,11 +303,11 @@ describe PGMQ::Client::Consumer do
     end
 
     it "drains the oldest group first (SQS-style throughput ordering)" do
-      # user1 has 3 messages, user2 has 1 - requesting qty: 3 should drain user1 first
-      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 1 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 2 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 3 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 1 }))
+      # user1 has 3 messages, user2 has 1 in between - requesting qty: 3 should drain user1 first
+      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 1 }), headers: group_header("user1"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 1 }), headers: group_header("user2"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 2 }), headers: group_header("user1"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 3 }), headers: group_header("user1"))
 
       messages = @client.read_grouped(@queue_name, vt: 30, qty: 3)
 
@@ -312,9 +318,9 @@ describe PGMQ::Client::Consumer do
     end
 
     it "reads from next group once the first is exhausted" do
-      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 1 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 1 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 2 }))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 1 }), headers: group_header("user1"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 1 }), headers: group_header("user2"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 2 }), headers: group_header("user2"))
 
       messages = @client.read_grouped(@queue_name, vt: 30, qty: 3)
 
@@ -326,7 +332,9 @@ describe PGMQ::Client::Consumer do
     end
 
     it "handles a single-group queue" do
-      3.times { |i| @client.produce(@queue_name, to_json_msg({ tenant: "acme", seq: i })) }
+      3.times do |i|
+        @client.produce(@queue_name, to_json_msg({ tenant: "acme", seq: i }), headers: group_header("acme"))
+      end
 
       messages = @client.read_grouped(@queue_name, vt: 30, qty: 3)
 
@@ -336,7 +344,9 @@ describe PGMQ::Client::Consumer do
 
     it "handles many groups with qty smaller than total messages" do
       %w[a b c d e].each do |user|
-        2.times { |i| @client.produce(@queue_name, to_json_msg({ user_id: user, seq: i })) }
+        2.times do |i|
+          @client.produce(@queue_name, to_json_msg({ user_id: user, seq: i }), headers: group_header(user))
+        end
       end
 
       messages = @client.read_grouped(@queue_name, vt: 30, qty: 4)
@@ -458,9 +468,9 @@ describe PGMQ::Client::Consumer do
     end
 
     it "drains the oldest group first (same SQS-style semantics as read_grouped)" do
-      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 1 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 2 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 1 }))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 1 }), headers: group_header("user1"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 1 }), headers: group_header("user2"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 2 }), headers: group_header("user1"))
 
       messages = @client.read_grouped_with_poll(
         @queue_name,
@@ -517,12 +527,6 @@ describe PGMQ::Client::Consumer do
   end
 
   describe "#read_grouped_head" do
-    # Groups are determined by the x-pgmq-group key in message headers.
-    # Messages without that header all land in a single implicit default group.
-    def group_header(name)
-      { "x-pgmq-group" => name }.to_json
-    end
-
     it "returns an empty array for an empty queue" do
       assert_equal [], @client.read_grouped_head(@queue_name, vt: 30, qty: 5)
     end
@@ -645,23 +649,22 @@ describe PGMQ::Client::Consumer do
 
   describe "#read_grouped_rr" do
     it "reads messages in round-robin order across groups" do
-      # Send messages from different "users" (grouped by first key value)
-      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 1 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 2 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 1 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "user3", seq: 1 }))
+      # user1 has 3 messages, user2 has 2, user3 has 1
+      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 1 }), headers: group_header("user1"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 2 }), headers: group_header("user1"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user1", seq: 3 }), headers: group_header("user1"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 1 }), headers: group_header("user2"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user2", seq: 2 }), headers: group_header("user2"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "user3", seq: 1 }), headers: group_header("user3"))
 
-      messages = @client.read_grouped_rr(@queue_name, vt: 30, qty: 4)
+      messages = @client.read_grouped_rr(@queue_name, vt: 30, qty: 5)
 
-      assert_equal 4, messages.size
       messages.each { |m| assert_kind_of PGMQ::Message, m }
 
-      # All users should be represented in the results
-      user_ids = messages.map { |m| JSON.parse(m.message)["user_id"] }
+      order = messages.map { |m| JSON.parse(m.message).values_at("user_id", "seq") }
 
-      assert_includes user_ids, "user1"
-      assert_includes user_ids, "user2"
-      assert_includes user_ids, "user3"
+      # One message per user on the first pass, then the second pass over the users that have more
+      assert_equal [["user1", 1], ["user2", 1], ["user3", 1], ["user1", 2], ["user2", 2]], order
     end
 
     it "returns empty array for empty queue" do
@@ -730,9 +733,9 @@ describe PGMQ::Client::Consumer do
 
     it "provides fair ordering with multiple groups" do
       # Pre-populate queue
-      @client.produce(@queue_name, to_json_msg({ user_id: "userA", n: 1 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "userA", n: 2 }))
-      @client.produce(@queue_name, to_json_msg({ user_id: "userB", n: 1 }))
+      @client.produce(@queue_name, to_json_msg({ user_id: "userA", n: 1 }), headers: group_header("userA"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "userA", n: 2 }), headers: group_header("userA"))
+      @client.produce(@queue_name, to_json_msg({ user_id: "userB", n: 1 }), headers: group_header("userB"))
 
       messages = @client.read_grouped_rr_with_poll(
         @queue_name,
@@ -742,11 +745,9 @@ describe PGMQ::Client::Consumer do
         poll_interval_ms: 50
       )
 
-      assert_equal 3, messages.size
-      user_ids = messages.map { |m| JSON.parse(m.message)["user_id"] }
-      # Both users should be represented in the results
-      assert_includes user_ids, "userA"
-      assert_includes user_ids, "userB"
+      order = messages.map { |m| JSON.parse(m.message).values_at("user_id", "n") }
+
+      assert_equal [["userA", 1], ["userB", 1], ["userA", 2]], order
     end
   end
 end

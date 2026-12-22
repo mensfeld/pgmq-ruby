@@ -154,9 +154,13 @@ module PGMQ
 
       # Reads messages using SQS-style grouped ordering (throughput-optimised)
       #
-      # Messages are grouped by the first key in their JSON payload. Unlike round-robin, this strategy fills the
-      # requested batch from the oldest group first, then moves on to the next group only when the first is exhausted.
-      # Maximises throughput for bursty workloads at the cost of fairness across groups.
+      # Messages are grouped by the `x-pgmq-group` key in the message headers (set via the `headers:` param on
+      # `produce`). Unlike round-robin, this strategy fills the requested batch from the oldest group first, then moves
+      # on to the next group only when the first is exhausted. Maximises throughput for bursty workloads at the cost of
+      # fairness across groups.
+      #
+      # A group is skipped while its oldest message is invisible. Messages without that header key all land in a single
+      # implicit default group, so the oldest one blocks all the others while it is being processed.
       #
       # @param queue_name [String] name of the queue
       # @param vt [Integer] visibility timeout in seconds
@@ -164,6 +168,9 @@ module PGMQ
       # @return [Array<PGMQ::Message>] array of messages, oldest group first
       #
       # @example Throughput-first batch processing
+      #   # Produce with x-pgmq-group headers so each user is a separate group
+      #   client.produce("tasks", '{"job":"build"}', headers: '{"x-pgmq-group":"user1"}')
+      #
       #   # Queue contains: user1_msg1, user1_msg2, user2_msg1
       #   messages = client.read_grouped("tasks", vt: 30, qty: 3)
       #   # Returns: user1_msg1, user1_msg2, user2_msg1  (drains user1 first)
@@ -233,9 +240,9 @@ module PGMQ
       # `produce`). Messages without that header key all land in a single implicit default group, so only one of them is
       # returned per call.
       #
-      # Unlike `read_grouped` (which groups by the first payload key and drains one group fully before moving to the
-      # next), `read_grouped_head` surfaces the leading edge of every group in one call - useful for detecting
-      # head-of-line stalls or building per-group progress dashboards.
+      # Unlike `read_grouped` (which drains one group fully before moving to the next), `read_grouped_head` surfaces
+      # the leading edge of every group in one call - useful for detecting head-of-line stalls or building per-group
+      # progress dashboards.
       #
       # @param queue_name [String] name of the queue
       # @param vt [Integer] visibility timeout in seconds
@@ -270,8 +277,13 @@ module PGMQ
 
       # Reads messages using grouped round-robin ordering
       #
-      # Messages are grouped by the first key in their JSON payload and returned in round-robin order across groups.
-      # This ensures fair processing when messages from different entities (users, orders, etc.) are in the queue.
+      # Messages are grouped by the `x-pgmq-group` key in the message headers (set via the `headers:` param on
+      # `produce`) and returned in round-robin order across groups. This ensures fair processing when messages from
+      # different entities (users, orders, etc.) are in the queue.
+      #
+      # A group is skipped while its oldest message is invisible. Messages without that header key all land in a single
+      # implicit default group: they are returned in plain FIFO order, and the oldest one blocks all the others while it
+      # is being processed.
       #
       # @param queue_name [String] name of the queue
       # @param vt [Integer] visibility timeout in seconds
@@ -279,6 +291,9 @@ module PGMQ
       # @return [Array<PGMQ::Message>] array of messages in round-robin order
       #
       # @example Fair processing across users
+      #   # Produce with x-pgmq-group headers so each user is a separate group
+      #   client.produce("tasks", '{"job":"build"}', headers: '{"x-pgmq-group":"user1"}')
+      #
       #   # Queue contains: user1_msg1, user1_msg2, user2_msg1, user3_msg1
       #   messages = client.read_grouped_rr("tasks", vt: 30, qty: 4)
       #   # Returns in round-robin: user1_msg1, user2_msg1, user3_msg1, user1_msg2
