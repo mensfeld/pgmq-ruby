@@ -242,9 +242,10 @@ module PGMQ
       # `produce`). Messages without that header key all land in a single implicit default group, so only one of them is
       # returned per call.
       #
-      # Unlike `read_grouped` (which drains one group fully before moving to the next), `read_grouped_head` surfaces
-      # the leading edge of many groups in one call - useful for detecting head-of-line stalls or building per-group
-      # progress dashboards.
+      # Unlike `read_grouped` (which drains one group fully before moving to the next), `read_grouped_head` returns at
+      # most one message per group - useful for finding stuck groups or building per-group progress dashboards. An old
+      # `enqueued_at` on a returned message shows a group whose oldest message has waited for a long time and is not
+      # being processed. A skipped group is not in the result, so a missing group can still be blocked.
       #
       # @param queue_name [String] name of the queue
       # @param vt [Integer] visibility timeout in seconds
@@ -258,7 +259,7 @@ module PGMQ
       #   messages = client.read_grouped_head("tasks", vt: 30, qty: 10)
       #   # Returns: one message from tenant_a and one from tenant_b
       #
-      # @example Monitor for stuck groups
+      # @example Monitor for groups that have waited too long
       #   heads = client.read_grouped_head("jobs", vt: 30, qty: 100)
       #   heads.each do |msg|
       #     alert_if_stuck(msg) if Time.parse(msg.enqueued_at) < Time.now - 3600

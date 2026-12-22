@@ -762,9 +762,9 @@ messages = client.read_grouped_rr_with_poll("tasks",
 
 ##### Head-of-Group (`read_grouped_head`) - PGMQ v1.11.1+
 
-Returns the oldest message of each FIFO group where that message is visible, up to `qty` groups. Groups are identified by the `x-pgmq-group` key in the message **headers**. Messages without that header all share one implicit default group.
+Returns the oldest message of each FIFO group where that message is visible, up to `qty` groups.
 
-Useful for detecting head-of-line stalls or building per-group progress dashboards - one call surfaces the leading edge of many groups simultaneously:
+Useful for finding stuck groups or building per-group progress dashboards. An old `enqueued_at` on a returned message shows a group whose oldest message has waited for a long time and is not being processed. A group whose oldest message is invisible, for example because a worker is still processing it, is not in the result, so a missing group can still be blocked.
 
 ```ruby
 # Produce with x-pgmq-group headers
@@ -776,7 +776,7 @@ client.produce("jobs", '{"task":"test"}',  headers: '{"x-pgmq-group":"tenant_b"}
 messages = client.read_grouped_head("jobs", vt: 30, qty: 100)
 # => [tenant_a oldest msg, tenant_b oldest msg]
 
-# Check for stuck groups
+# Check since when each returned group has been waiting
 messages.each do |msg|
   group = JSON.parse(msg.headers)["x-pgmq-group"]
   puts "#{group} head enqueued at #{msg.enqueued_at}"
