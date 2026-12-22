@@ -764,7 +764,9 @@ messages = client.read_grouped_rr_with_poll("tasks",
 
 Returns the oldest message of each FIFO group where that message is visible, up to `qty` groups.
 
-Useful for finding stuck groups or building per-group progress dashboards. An old `enqueued_at` on a returned message shows a group whose oldest message has waited for a long time and is not being processed. A group whose oldest message is invisible, for example because a worker is still processing it, is not in the result, so a missing group can still be blocked.
+The call is a normal read: it hides each returned message for `vt` seconds, which blocks its group for all grouped reads, and raises `read_ct`. With `vt: 0` the messages stay visible, but `read_ct` still goes up.
+
+Useful for finding groups that may be stuck or building per-group progress dashboards. An old `enqueued_at` on a returned message means that it was sent long ago, is still in the queue and was visible at the time of the call. This is a hint, not proof, of a stuck group: a slow worker can still be processing the message after its visibility timeout. A group whose oldest message is invisible, for example because a worker or an earlier `read_grouped_head` call read it, is not in the result, so a missing group can still be blocked.
 
 ```ruby
 # Produce with x-pgmq-group headers
@@ -773,10 +775,11 @@ client.produce("jobs", '{"task":"build"}', headers: '{"x-pgmq-group":"tenant_a"}
 client.produce("jobs", '{"task":"test"}',  headers: '{"x-pgmq-group":"tenant_b"}')
 
 # Returns one message per group (oldest from each)
-messages = client.read_grouped_head("jobs", vt: 30, qty: 100)
+# vt: 0 keeps the messages visible, so the check does not hide them from consumers
+messages = client.read_grouped_head("jobs", vt: 0, qty: 100)
 # => [tenant_a oldest msg, tenant_b oldest msg]
 
-# Check since when each returned group has been waiting
+# Check when the oldest message of each returned group was sent
 messages.each do |msg|
   group = JSON.parse(msg.headers)["x-pgmq-group"]
   puts "#{group} head enqueued at #{msg.enqueued_at}"
