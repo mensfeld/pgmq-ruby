@@ -683,7 +683,7 @@ msg = client.pop("queue_name")
 messages = client.pop_batch("queue_name", 10)
 
 # SQS-style grouped reading (throughput-first: drains oldest group before moving on)
-# Messages grouped by first key in their JSON payload
+# Messages are grouped by the x-pgmq-group header (see "Grouped Reading")
 messages = client.read_grouped("queue_name", vt: 30, qty: 10)
 
 # Throughput-first grouped reading with long-polling
@@ -695,7 +695,7 @@ messages = client.read_grouped_with_poll("queue_name",
 )
 
 # Grouped round-robin reading (fair processing across entities)
-# Messages are grouped by the first key in their JSON payload
+# Messages are grouped by the x-pgmq-group header (see "Grouped Reading")
 messages = client.read_grouped_rr("queue_name", vt: 30, qty: 10)
 
 # Grouped round-robin with long-polling
@@ -706,8 +706,8 @@ messages = client.read_grouped_rr_with_poll("queue_name",
   poll_interval_ms: 100
 )
 
-# Read one message per FIFO group from the head of each group
-# Groups are set via x-pgmq-group header (requires PGMQ v1.11.1+)
+# Read one message per FIFO group from the head of each group (requires PGMQ v1.11.1+)
+# Messages are grouped by the x-pgmq-group header
 client.produce("queue_name", '{"job":"a"}', headers: '{"x-pgmq-group":"tenant_a"}')
 client.produce("queue_name", '{"job":"b"}', headers: '{"x-pgmq-group":"tenant_b"}')
 messages = client.read_grouped_head("queue_name", vt: 30, qty: 10)
@@ -716,7 +716,13 @@ messages = client.read_grouped_head("queue_name", vt: 30, qty: 10)
 
 #### Grouped Reading
 
-PGMQ provides three grouped-reading strategies for processing messages from multiple entities (users, tenants, orders). All three group by the **first key** in the JSON payload (except `read_grouped_head`, which uses the `x-pgmq-group` message header).
+PGMQ provides three grouped-reading strategies for processing messages from multiple entities (users, tenants, orders). All three group by the `x-pgmq-group` key in the message **headers**, never by the payload:
+
+```ruby
+client.produce("tasks", '{"task":"process"}', headers: '{"x-pgmq-group":"user_a"}')
+```
+
+Messages without that header all share one implicit default group. A grouped read skips a group while its oldest message is invisible (for example, read but not yet deleted or archived), so without the header the oldest message blocks all the others while it is being processed, and `read_grouped_rr` returns messages in plain FIFO order.
 
 ##### Throughput-First (`read_grouped` / `read_grouped_with_poll`)
 
@@ -754,17 +760,13 @@ messages = client.read_grouped_rr_with_poll("tasks",
 )
 ```
 
-**Message format for payload-based grouping** (used by `read_grouped` and `read_grouped_rr`):
-```ruby
-# user_id is first key - PGMQ uses it as the group identifier
-client.produce("tasks", '{"user_id":"user_a","task":"process"}')
-```
-
 ##### Head-of-Group (`read_grouped_head`) - PGMQ v1.11.1+
 
-Returns the oldest visible message from each FIFO group, up to `qty` groups. Groups are identified by the `x-pgmq-group` key in the message **headers**. Messages without that header all share one implicit default group.
+Returns the oldest message of each FIFO group where that message is visible, up to `qty` groups.
 
-Useful for detecting head-of-line stalls or building per-group progress dashboards - one call surfaces the leading edge of every group simultaneously:
+The call is a normal read: it hides each returned message for `vt` seconds, which blocks its group for all grouped reads, and raises `read_ct`. With `vt: 0` the messages stay visible, but `read_ct` still goes up.
+
+Useful for finding groups that may be stuck or building per-group progress dashboards. An old `enqueued_at` is a hint of a stuck group, not proof: a slow worker can still be processing the message after its visibility timeout. A group missing from the result can still be blocked.
 
 ```ruby
 # Produce with x-pgmq-group headers
@@ -773,10 +775,11 @@ client.produce("jobs", '{"task":"build"}', headers: '{"x-pgmq-group":"tenant_a"}
 client.produce("jobs", '{"task":"test"}',  headers: '{"x-pgmq-group":"tenant_b"}')
 
 # Returns one message per group (oldest from each)
-messages = client.read_grouped_head("jobs", vt: 30, qty: 100)
+# vt: 0 keeps the messages visible, so the check does not hide them from consumers
+messages = client.read_grouped_head("jobs", vt: 0, qty: 100)
 # => [tenant_a oldest msg, tenant_b oldest msg]
 
-# Check for stuck groups
+# Check when the oldest message of each returned group was sent
 messages.each do |msg|
   group = JSON.parse(msg.headers)["x-pgmq-group"]
   puts "#{group} head enqueued at #{msg.enqueued_at}"
