@@ -130,12 +130,12 @@ module PGMQ
         result[0]["drop_queue"] == "t"
       end
 
-      # Creates the FIFO index on a queue's table to speed up grouped reads
+      # Creates the FIFO index on a queue's table
       #
       # The index is a GIN index on the message headers column. Grouped read operations (`read_grouped`,
-      # `read_grouped_rr`, `read_grouped_head`) use it to find each group's messages faster. It is recommended, not
-      # required: without it they return the same messages in the same order, just slower. The operation is
-      # idempotent - calling it on a queue that already has the index is safe.
+      # `read_grouped_rr`, `read_grouped_head`) do not need it: they return the same messages in the same order
+      # without it. Upstream PGMQ recommends creating it for performance on queues that use FIFO grouped reads
+      # often. The operation is idempotent - calling it on a queue that already has the index is safe.
       #
       # @param queue_name [String] name of the queue
       # @return [void]
