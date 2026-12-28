@@ -49,18 +49,20 @@ bundle exec rake test
 ### Core Components
 
 1. **PGMQ::Client** (`lib/pgmq/client.rb`)
-   - Main interface for all PGMQ operations (modular architecture, ~130 lines)
+   - Main interface for all PGMQ operations (modular architecture)
    - Delegates connection management to PGMQ::Connection
    - Validates queue names (47 char max, PostgreSQL identifier rules)
-   - Composed of 8 functional modules for separation of concerns:
+   - Composed of 10 functional modules for separation of concerns:
      - **Transaction** (`lib/pgmq/transaction.rb`) - PostgreSQL transaction support
      - **QueueManagement** (`lib/pgmq/client/queue_management.rb`) - Queue lifecycle (create, drop, list)
      - **Producer** (`lib/pgmq/client/producer.rb`) - Message sending operations
      - **Consumer** (`lib/pgmq/client/consumer.rb`) - Single-queue reading operations
-     - **MultiQueue** (`lib/pgmq/client/multi_queue.rb`) - Multi-queue operations (UNION ALL)
+     - **MultiQueue** (`lib/pgmq/client/multi_queue.rb`) - Multi-queue operations (one UNION ALL read, or queue by queue when a limit could cut a read)
      - **MessageLifecycle** (`lib/pgmq/client/message_lifecycle.rb`) - Message state transitions (pop, delete, archive, set_vt)
      - **Maintenance** (`lib/pgmq/client/maintenance.rb`) - Queue maintenance (purge, notifications)
      - **Metrics** (`lib/pgmq/client/metrics.rb`) - Monitoring and metrics
+     - **Topics** (`lib/pgmq/client/topics.rb`) - Topic routing (AMQP-like patterns, PGMQ v1.11.0+)
+     - **Autovacuum** (`lib/pgmq/client/autovacuum.rb`) - Autovacuum and storage tuning for queue and archive tables
    - Benefits: Each module can be tested independently, easier maintenance, clear separation of concerns
    - Pattern inspired by Waterdrop's modular client architecture
 
@@ -129,14 +131,14 @@ PGMQ::Errors::BaseError (StandardError)
 The Client class follows Waterdrop's modular architecture pattern for better maintainability:
 
 **Structure:**
-- Small core `Client` class (~130 lines) that includes functional modules
+- Small core `Client` class that includes functional modules
 - Each module focuses on a single domain area (queue management, producer, consumer, etc.)
 - Modules access parent class helpers (`validate_queue_name!`, `with_connection`)
 - Complete backward compatibility - no API changes
 
 **Benefits:**
 - **Testability**: Each module can be tested independently
-- **Maintainability**: Smaller files, clearer boundaries (largest file ~210 lines)
+- **Maintainability**: Smaller files, clearer boundaries
 - **Discoverability**: Logical grouping makes finding methods easier
 - **Extensibility**: New modules can be added without bloating the core class
 
@@ -149,6 +151,8 @@ The Client class follows Waterdrop's modular architecture pattern for better mai
 6. Message lifecycle (pop, delete, archive, visibility timeout)
 7. Maintenance operations (purge, detach archive)
 8. Metrics and monitoring
+9. Topic routing (AMQP-like patterns)
+10. Autovacuum and storage tuning for queue and archive tables
 
 All modules are automatically loaded via Zeitwerk.
 
@@ -264,12 +268,13 @@ GitHub Actions workflows in `.github/workflows/`:
 - **ci.yml** - Runs minitest (`bundle exec rake test`) and the integration specs (`bin/integrations`) on Ruby 3.3, 3.4, 4.0 and 4.1.0-preview1 (preview allowed to fail) against PostgreSQL 15-18, plus `yard-lint`, `rubocop` and `lostconf` jobs
 - **push.yml** - Publishes the gem to RubyGems (`rubygems/release-gem`) when a `v*` tag is pushed; runs only for the `mensfeld` owner in the `deployment` environment
 - **verify-action-pins.yml** - On pull requests that change `.github/workflows/`, checks that every remote action is pinned to a full 40-character commit SHA
+- **zizmor.yml** - Static analysis of the workflow files with zizmor on pull requests and pushes that change `.github/`, plus a weekly run to catch advisories published after a workflow last changed
 
 ## Dependencies
 
 **Runtime:**
 - `pg` (~> 1.5) - PostgreSQL adapter
-- `connection_pool` (>= 2.4, < 4) - Thread-safe connection pooling
+- `connection_pool` (>= 2.4.1, < 4) - Thread-safe connection pooling
 - `zeitwerk` (~> 2.6) - Code loading
 
 **Development:**
@@ -287,15 +292,17 @@ GitHub Actions workflows in `.github/workflows/`:
 ## Important Files
 
 ### Core Library Structure
-- `lib/pgmq/client.rb` - Main public API (~130 lines, includes all modules)
+- `lib/pgmq/client.rb` - Main public API (includes all modules)
 - `lib/pgmq/client/` - Client functional modules directory:
-  - `queue_management.rb` - Queue lifecycle operations (~100 lines)
-  - `producer.rb` - Message sending (~70 lines)
-  - `consumer.rb` - Single-queue reading (~140 lines)
-  - `multi_queue.rb` - Multi-queue operations (~200 lines)
-  - `message_lifecycle.rb` - Message state transitions (~210 lines)
-  - `maintenance.rb` - Queue maintenance (~30 lines)
-  - `metrics.rb` - Monitoring (~40 lines)
+  - `queue_management.rb` - Queue lifecycle operations
+  - `producer.rb` - Message sending
+  - `consumer.rb` - Single-queue reading
+  - `multi_queue.rb` - Multi-queue operations
+  - `message_lifecycle.rb` - Message state transitions
+  - `maintenance.rb` - Queue maintenance
+  - `metrics.rb` - Monitoring
+  - `topics.rb` - Topic routing (AMQP-like patterns)
+  - `autovacuum.rb` - Autovacuum and storage tuning for queue and archive tables
 - `lib/pgmq/connection.rb` - Connection pooling and management
 - `lib/pgmq/transaction.rb` - Transaction support
 - `lib/pgmq/message.rb` - Message model (Data class)
