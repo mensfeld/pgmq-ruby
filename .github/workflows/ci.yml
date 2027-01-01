@@ -33,10 +33,6 @@ jobs:
           - '16'
           - '17'
           - '18'
-        include:
-          - ruby: '4.0'
-            postgres: '18'
-            coverage: 'true'
 
     services:
       postgres:
@@ -100,7 +96,6 @@ jobs:
           PG_USER: postgres
           PG_PASSWORD: postgres
           CI: true
-          GITHUB_COVERAGE: ${{ matrix.coverage }}
         run: bundle exec rake test
 
       - name: Run examples
