@@ -244,7 +244,7 @@ Located in `test/support/database_helpers.rb`:
 ### Coverage Requirements
 
 - Minimum overall coverage: 96.5%
-- SimpleCov configured in `test/test_helper.rb`
+- SimpleCov configured in `test/test_helper.rb` (installed and run only on Ruby 4.1)
 
 ### Writing Tests
 

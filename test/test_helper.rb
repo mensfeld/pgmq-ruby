@@ -21,15 +21,18 @@ Warning.process do |warning|
 end
 
 # SimpleCov must be loaded before application code
-require "simplecov"
+# Coverage runs only on Ruby 4.1. The Gemfile does not install SimpleCov on other versions
+if RUBY_ENGINE == "ruby" && RUBY_VERSION.start_with?("4.1.")
+  require "simplecov"
 
-SimpleCov.start do
-  skip "/test/"
-  skip "/spec/"
-  skip "/examples/"
-  skip "/vendor/"
+  SimpleCov.start do
+    skip "/test/"
+    skip "/spec/"
+    skip "/examples/"
+    skip "/vendor/"
 
-  minimum_coverage 96.5
+    minimum_coverage 96.5
+  end
 end
 
 require "minitest/autorun"
